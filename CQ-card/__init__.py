@@ -9,11 +9,14 @@ async def handle_fixed_card(bot: Bot, event: Event):
     if not isinstance(event, GroupMessageEvent):
         await card_matcher.finish("❌ 仅支持群聊")
 
-    # 固定卡片内容
+    # 固定卡片内容（官方 [CQ:card] 四字段 title/desc/pic/url，缺一不可）
+    # 旧载荷问题：pic 为本机绝对路径（不存在时上传失败卡片被丢弃）、url 缺协议头；
+    # 改用公网可达 URL。注意：title 缺失或超长（>50 字符）、desc 缺失或超长（>200 字符）
+    # 会让整条消息回 1400——本插件的 title/desc 已满足长度约束。
     title = "卡片测试标题"
     desc = "卡片测试内容"
-    pic = "D:/Nonebot/Wind/data/pic/1784604627284.jpeg"   # 你的本地图片路径
-    url = "www.bilibili.com"
+    pic = "https://picsum.photos/200"
+    url = "https://www.bilibili.com"
 
     # 构造 CQ 码
     cq_code = f"[CQ:card,title={title},desc={desc},pic={pic},url={url}]"

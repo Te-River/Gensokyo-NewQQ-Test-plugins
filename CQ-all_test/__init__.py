@@ -20,7 +20,9 @@ Gensokyo-NewQQ CQ 码自动化测试插件
 """
 
 import asyncio
+import json
 import time
+from pathlib import Path
 from typing import Optional
 
 from nonebot import get_plugin_config, on_command, on_message, require
@@ -135,6 +137,11 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
     return _seg("member", type=type_, group_id=group_id, user_id=user_id)
 
 
+# 失效媒体 URL 修复：原两处 https://example.com/test.txt 为占位假地址（下载必失败）。
+# 改用 GSK 主仓 readme.md 的 github raw 同源地址（HEAD 实测 200，可替换为其他稳定小文件）。
+TEST_FILE_URL = "https://raw.githubusercontent.com/Te-River/Gensokyo-NewQQ/main/readme.md"
+
+
 # ---------- 测试结果收集器 ----------
 
 
@@ -165,6 +172,18 @@ class TestResult:
             f"总计: {total} | ✅ {passed} | ⏭️ {skipped} | ❌ {failed}",
             "",
         ]
+
+        # 环境受限失败提示（仅显示逻辑，不改判定）：上游权限/配额类错误码
+        env_codes = ("40034122", "40034138", "11253")
+        # 注：send_test 把异常文本拼进 status（"❌ 失败: {e}"）而 detail 为空，
+        # 故错误码匹配同时看 status 与 detail。
+        env_hits = [t for t in self.tests
+                    if t["status"].startswith("❌")
+                    and any(c in (t["status"] + t["detail"]) for c in env_codes)]
+        if env_hits:
+            names = ", ".join(t["name"] for t in env_hits)
+            lines.append(f"⚠️ 以下 ❌ 中 {len(env_hits)} 项疑似上游权限/配额所限，非回归（{names}）")
+            lines.append("")
 
         # 动态收集分类（按插入顺序去重），避免硬编码漏掉新增分组（如群聊扩展）
         categories = []
@@ -275,8 +294,10 @@ async def test_safe_fixes(bot, event):
     result.add("安全修复", "群聊遍历跳过控制型 key", r)
 
     # 8. ProcessCQActive/ProcessCQFile 无重复调用（观察日志）
+    # 注：文件 URL 用 GSK 主仓 readme.md 的 github raw 同源地址（实测可达，可替换为其他稳定小文件）；
+    #     原 https://example.com/test.txt 是占位假地址，下载必失败。
     r = await send_test(bot, event, "group",
-        f"{_cq('active')}{_cq('file', file='https://example.com/test.txt')}重复调用测试（日志不应有重复处理）",
+        f"{_cq('active')}{_cq('file', file=TEST_FILE_URL)}重复调用测试（日志不应有重复处理）",
         "8")
     result.add("安全修复", "ProcessCQActive/File 无重复调用", r)
 
@@ -294,8 +315,11 @@ async def test_caution_fixes(bot, event):
     result.add("需谨慎修复", "消息段模式 video", r)
 
     # 2. 消息段模式 record（本地语音文件）
+    # 注：需自备语音文件——默认取运行目录 data/voice/voice.mp3（与 CQ-file 插件的 data/ 约定一致），
+    #     缺失时报错属预期，放置文件后重跑即可通过。
+    voice_path = (Path.cwd() / "data" / "voice" / "voice.mp3").as_posix()
     r = await send_test(bot, event, "group",
-        [_text("段模式语音测试："), _record("file:///D:/Nonebot/Wind/data/voice/voice.mp3")],
+        [_text("段模式语音测试："), _record(voice_path)],
         "2")
     result.add("需谨慎修复", "消息段模式 record", r)
 
@@ -316,17 +340,32 @@ async def test_group_features(bot, event):
     """测试群聊扩展能力 (6项) — gsk 011 后保留能力"""
 
     # 1. 群聊卡片消息（msg_type=8）
-    card_json = '{"title":"卡片测试","prompt":"这是一条来自自动测试的卡片消息"," thumbnail":"https://picsum.photos/200"}'
+    # 载荷按官方 [CQ:card] 口径构造：Go 侧组装只识别 title/desc/pic/url 四键
+    # （docs/cq码/扩展CQ码/扩展cq码-cq-card.md、handlers/outbound_bridge.go applyGroupCard）。
+    # title 必填 1~50 字符、desc 必填 1~200 字符（对应官方 content.title/description），
+    # pic/url 必填 ≤1024 字节（缺失时卡片被丢弃）。
+    # 旧载荷缺 desc 且带畸形键 " thumbnail"（前导空格）、无效键 prompt，整条回 1400。
+    card_json = json.dumps({
+        "title": "卡片测试",
+        "desc": "这是一条来自自动测试的图文卡片消息（title/desc/pic/url 官方四字段）",
+        "pic": "https://picsum.photos/200",
+        "url": "https://github.com/Te-River/Gensokyo-NewQQ",
+    }, ensure_ascii=False)
     r = await send_test(bot, event, "card",
-        f"{_cq('card', data=card_json)}群聊卡片消息测试",
+        _cq("card", data=card_json),
         "1")
-    result.add("群聊扩展", "群聊卡片消息 msg_type=8", r)
+    result.add("群聊扩展", "群聊卡片消息 msg_type=8", r,
+               "纯卡片单独成条：拼接正文会被卡片路径清空（outbound_bridge content 置空）")
 
     # 2. 私聊输入状态（msg_type=6；参数格式 type=数字,second=数字，与 inputNotifyPattern 匹配）
+    # 依据 GSK「必须单独成条」拦截规则（Refactor gensokyo-runtime deferred.rs compose_input_notify：
+    # msg_type=6 不承载正文/媒体/markdown/卡片/键盘/音乐，混发直接报错），
+    # 此处只发纯 CQ 码、不拼接任何中文尾巴。
     r = await send_test(bot, event, "input_notify",
-        f"{_cq('input_notify', type='1', second='60')}私聊输入状态测试",
+        _cq("input_notify", type="1", second="60"),
         "2")
-    result.add("群聊扩展", "私聊输入状态 msg_type=6", r)
+    result.add("群聊扩展", "私聊输入状态 msg_type=6", r,
+               "纯 CQ 码单独成条（规避 msg_type=6 混发正文拦截）")
 
     # 3. 私聊流式消息（type=start）
     r = await send_test(bot, event, "stream",
@@ -335,8 +374,9 @@ async def test_group_features(bot, event):
     result.add("群聊扩展", "私聊流式消息 type=start", r)
 
     # 4. 群聊文件消息段
+    # 注：同 TEST_FILE_URL，稳定可达的小文本文件，可按需替换。
     r = await send_test(bot, event, "group",
-        [_text("文件测试："), _file("https://example.com/test.txt", "test.txt")],
+        [_text("文件测试："), _file(TEST_FILE_URL, "gensokyo-readme.md")],
         "4")
     result.add("群聊扩展", "群聊文件消息段", r)
 
