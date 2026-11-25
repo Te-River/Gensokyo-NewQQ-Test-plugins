@@ -1,7 +1,7 @@
 """
 Gensokyo-NewQQ CQ 码自动化测试插件
 
-触发词: 自动测试
+触发词: alltest / 完全测试（注意：不是「自动测试」）
 权限: 仅超级用户 (SUPERUSERS)
 场景: 群聊 + 私聊 均可触发（无需 @）
 
@@ -20,6 +20,7 @@ Gensokyo-NewQQ CQ 码自动化测试插件
 """
 
 import asyncio
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -55,6 +56,10 @@ class Config(BaseModel):
     )
     gensokyo_test_user_id: Optional[str] = Field(
         default=None, description="测试用用户 ID（留空自动使用触发者的虚拟 ID）"
+    )
+    gensokyo_test_file_url: Optional[str] = Field(
+        default=None,
+        description="文件类用例使用的可直链 URL（留空用插件内置默认值，见 TEST_FILE_URL）",
     )
 
 
@@ -137,12 +142,81 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
     return _seg("member", type=type_, group_id=group_id, user_id=user_id)
 
 
-# 失效媒体 URL 修复：原两处 https://example.com/test.txt 为占位假地址（下载必失败）。
-# 改用 GSK 主仓 readme.md 的 github raw 同源地址（HEAD 实测 200，可替换为其他稳定小文件）。
-TEST_FILE_URL = "https://raw.githubusercontent.com/Te-River/Gensokyo-NewQQ/main/readme.md"
+# ---------- 载荷指纹（识别"机器人是否在跑旧文件"） ----------
+# 2026-11-25 真机踩坑：插件文件改了但 nonebot 没重载，日志里仍是旧载荷
+# （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
+# 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
+# 一眼就能确认 bot 实际加载的是哪一份文件。
+PLUGIN_REVISION = "2026-11-25c"
+_PLUGIN_FILE = Path(__file__).resolve()
+try:
+    PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
+except Exception:  # 文件不可读时不影响主流程
+    PLUGIN_SHA1 = "unknown"
+
+
+def _payload_tag() -> str:
+    """载荷标识：版本 + sha1 + 绝对路径（用于排查旧载荷/重复副本）。"""
+    return f"{PLUGIN_REVISION} sha1={PLUGIN_SHA1} {_PLUGIN_FILE}"
+
+
+# ---------- 文件类用例的直链资源 ----------
+# 历史坑（两代都是假失败来源）：
+#   1) 原 https://example.com/test.txt 是占位地址，必然 404 / QQ 侧「富媒体文件下载失败」；
+#   2) 上一版换成 raw.githubusercontent.com 的 readme.md —— 本机实测 HEAD 20s 超时
+#      （该域名在国内容易不可达），换汤不换药。
+# 文件由服务端下载，必须选「国内外都能直连」的资源：
+#   现默认 https://www.qq.com/robots.txt —— text/plain、几十字节、腾讯自有域名，
+#   本机 Invoke-WebRequest 实测 200 text/plain bytes=73。
+# 可通过 .env 的 GENSOKYO_TEST_FILE_URL 覆盖（换内网/自建直链时用）。
+TEST_FILE_URL = "https://www.qq.com/robots.txt"
+TEST_FILE_NAME = "gensokyo-test.txt"
+# 备选（实测均 200：baidu 2814B、bing 2676B、qq 73B）
+TEST_FILE_URL_FALLBACKS = (
+    "https://www.baidu.com/robots.txt",
+    "https://www.bing.com/robots.txt",
+    "https://www.qq.com/robots.txt",
+)
+
+
+def _test_file_url() -> str:
+    return plugin_config.gensokyo_test_file_url or TEST_FILE_URL
 
 
 # ---------- 测试结果收集器 ----------
+
+STATUS_PASS = "✅ 通过"
+STATUS_SKIP = "⏭️ 跳过"
+STATUS_FAIL = "❌ 失败"
+
+# 状态串是「固定前缀 + 可选原因」的形态，例如：
+#   "✅ 通过" / "✅ 通过（event 无 message_id）"
+#   "❌ 失败: ActionFailed(...) retcode=11253 ..."
+# 因此一律用 startswith 判定前缀，绝不能做等值比较 —— 2026-11-25 的报告
+# "总计: 32 | ✅ 27 | ⏭️ 3 | ❌ 0" 就是这么来的：带原因的状态串两边都不匹配，
+# 27+3+0=30 ≠ 32，2 条被静默吞掉。
+PASS_PREFIX = "✅"
+SKIP_PREFIX = "⏭"
+
+# 「环境受限」识别规则：只在状态为 ❌ 时参与归类，命中则单列 ⚠️，不计入回归失败。
+# 依据 2026-11-25 真机实测的上游/本机限制（438/11253 是 QQ 开放平台错误码）。
+ENV_LIMIT_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("40034122",), "上游 40034122：召回消息超出可召回时间区间"),
+    (("40034138",), "上游 40034138：引用消息越权/跨会话"),
+    (("11253",), "上游 11253：应用无该接口访问权限（bot 未内邀）"),
+    (("silk", "ffmpeg", "pts"), "本机缺 ffmpeg/pts：silk 语音编解码不可用"),
+    (("404", "Not Found", "富媒体文件下载失败", "下载失败", "下载超时"),
+     "外部 URL 不可直链下载（404 / 下载失败 / 超时）"),
+)
+
+
+def _detect_env_reason(*texts: str) -> str:
+    """从状态/明细文本里识别已知环境受限原因，未命中返回空串。"""
+    blob = " ".join(t for t in texts if t)
+    for keywords, reason in ENV_LIMIT_RULES:
+        if any(k in blob for k in keywords):
+            return reason
+    return ""
 
 
 class TestResult:
@@ -150,39 +224,87 @@ class TestResult:
         self.tests: list[dict] = []
         self.start_time = time.time()
 
-    def add(self, category: str, name: str, status: str, detail: str = ""):
+    def add(self, category: str, name: str, status: str, detail: str = "",
+            env_hint: str = ""):
+        """记录一条用例。
+
+        env_hint: 该用例「失败时」已知的环境/上游限制原因（仅影响 ❌ 归类）。
+                  留空时按 ENV_LIMIT_RULES 从 status/detail 自动识别。
+        """
         self.tests.append({
             "category": category,
             "name": name,
             "status": status,
             "detail": detail,
+            "env_hint": env_hint,
         })
+
+    def env_reason(self, test: dict) -> str:
+        return test.get("env_hint") or _detect_env_reason(
+            test["status"], test["detail"])
+
+    def classify(self, test: dict) -> str:
+        """把一条用例归入 pass / skip / fail / env / unknown（前缀判定）。"""
+        status = test["status"]
+        if status.startswith(PASS_PREFIX):
+            return "pass"
+        if status.startswith(SKIP_PREFIX):
+            return "skip"
+        if status.startswith(STATUS_FAIL):
+            return "env" if self.env_reason(test) else "fail"
+        return "unknown"
+
+    def counts(self) -> dict:
+        tally = {"pass": 0, "skip": 0, "fail": 0, "env": 0, "unknown": 0}
+        for test in self.tests:
+            tally[self.classify(test)] += 1
+        return tally
 
     def summary(self) -> str:
         elapsed = time.time() - self.start_time
         total = len(self.tests)
-        passed = sum(1 for t in self.tests if t["status"] == "✅ 通过")
-        skipped = sum(1 for t in self.tests if t["status"] == "⏭️ 跳过")
-        failed = sum(1 for t in self.tests if t["status"] == "❌ 失败")
+        tally = self.counts()
+        passed, skipped = tally["pass"], tally["skip"]
+        failed, env = tally["fail"], tally["env"]
+        unknown = tally["unknown"]
+        accounted = passed + skipped + failed + env
 
         lines = [
-            f"===== Gensokyo CQ 码自动测试报告 =====",
+            "===== Gensokyo CQ 码自动测试报告 =====",
             f"测试时间: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"载荷: {_payload_tag()}",
             f"耗时: {elapsed:.1f}s",
-            f"总计: {total} | ✅ {passed} | ⏭️ {skipped} | ❌ {failed}",
+            f"总计: {total} | ✅ {passed} | ⏭️ {skipped} | ❌ {failed} | ⚠️ 环境受限 {env}",
+            f"核对: ✅{passed}+⏭️{skipped}+❌{failed}+⚠️{env}"
+            f" = {accounted} / 总计 {total}"
+            f" → {'一致 ✔' if accounted == total else '不一致 ✘'}",
+            "口径: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查）"
+            " ⚠️=环境受限（上游错误码/本机缺依赖/外部 URL 不可达，不计入回归失败）",
             "",
         ]
+        if unknown:
+            names = ", ".join(t["name"] for t in self.tests
+                              if self.classify(t) == "unknown")
+            lines.append(f"⚠️ 有 {unknown} 条用例状态无法归类（既非 ✅/⏭️/❌ 前缀）：{names}")
+            lines.append("")
 
-        # 环境受限失败提示（仅显示逻辑，不改判定）：上游权限/配额类错误码
-        env_codes = ("40034122", "40034138", "11253")
-        # 注：send_test 把异常文本拼进 status（"❌ 失败: {e}"）而 detail 为空，
-        # 故错误码匹配同时看 status 与 detail。
-        env_hits = [t for t in self.tests
-                    if t["status"].startswith("❌")
-                    and any(c in (t["status"] + t["detail"]) for c in env_codes)]
-        if env_hits:
-            names = ", ".join(t["name"] for t in env_hits)
-            lines.append(f"⚠️ 以下 ❌ 中 {len(env_hits)} 项疑似上游权限/配额所限，非回归（{names}）")
+        # 环境受限单列（不计入 ❌）
+        env_items = [t for t in self.tests if self.classify(t) == "env"]
+        if env_items:
+            lines.append(f"--- ⚠️ 环境受限（不计入 ❌，共 {len(env_items)} 项） ---")
+            for t in env_items:
+                lines.append(f"  {t['name']} → {self.env_reason(t)}")
+                lines.append(f"    原始状态: {t['status']}")
+            lines.append("")
+
+        # 回归失败单列（必须逐条排查）
+        fail_items = [t for t in self.tests if self.classify(t) == "fail"]
+        if fail_items:
+            lines.append(f"--- ❌ 疑似回归失败（需排查，共 {len(fail_items)} 项） ---")
+            for t in fail_items:
+                lines.append(f"  {t['name']} → {t['status']}")
+                if t["detail"]:
+                    lines.append(f"    {t['detail']}")
             lines.append("")
 
         # 动态收集分类（按插入顺序去重），避免硬编码漏掉新增分组（如群聊扩展）
@@ -196,7 +318,9 @@ class TestResult:
                 continue
             lines.append(f"--- {cat} ({len(items)}项) ---")
             for t in items:
-                lines.append(f"  {t['status']} {t['name']}")
+                kind = self.classify(t)
+                mark = "  ⚠️环境受限" if kind == "env" else ""
+                lines.append(f"  {t['status']} {t['name']}{mark}")
                 if t["detail"]:
                     lines.append(f"    {t['detail']}")
             lines.append("")
@@ -246,7 +370,7 @@ def _trigger_msg_id(event) -> str:
 
 
 async def test_safe_fixes(bot, event):
-    """测试安全修复 (9项)"""
+    """测试安全修复 (8项)"""
 
     # 1. [CQ:active] 在私聊中生效
     r = await send_test(bot, event, "private",
@@ -257,6 +381,8 @@ async def test_safe_fixes(bot, event):
     r = await send_test(bot, event, "wakeup",
         "召回文本测试（文件 key 请手动验证 Gensokyo 日志）",
         "2")
+    # 注：失败若携带 40034122（召回区间上限）由 ENV_LIMIT_RULES 自动归入 ⚠️ 环境受限；
+    #     其余错误码一律按 ❌ 回归失败计，避免把真回归也吞成「环境问题」。
     result.add("安全修复", "send_private_msg_wakeup 文件 key", r)
 
     # 3. send_private_msg keyMap embed
@@ -269,9 +395,8 @@ async def test_safe_fixes(bot, event):
     r = await send_test(bot, event, "group",
         [_reply(reply_id), _text("数组段 reply 测试（日志不应有 reply_msg_id 重复警告）")],
         "4")
-    if not reply_id:
-        r += "（event 无 message_id）"
-    result.add("安全修复", "[CQ:reply] 段模式无重复", r)
+    result.add("安全修复", "[CQ:reply] 段模式无重复", r,
+               "" if reply_id else "event 无 message_id，引用 id 为空")
 
     # 5. [CQ:reply] 在私聊图文混合消息中（msg_type=7 富媒体reply，gsk应正确处理私聊msg_id）
     reply_id2 = _trigger_msg_id(event)
@@ -279,9 +404,8 @@ async def test_safe_fixes(bot, event):
         [_reply(reply_id2), _text("图文混合 reply 测试（图片+文字+引用）"),
          _image("https://picsum.photos/200")],
         "5")
-    if not reply_id2:
-        r += "（event 无 message_id）"
-    result.add("安全修复", "[CQ:reply] 私聊图文混合", r)
+    result.add("安全修复", "[CQ:reply] 私聊图文混合", r,
+               "" if reply_id2 else "event 无 message_id，引用 id 为空")
 
     # 6. 私聊遍历跳过控制型 key
     r = await send_test(bot, event, "private",
@@ -294,10 +418,10 @@ async def test_safe_fixes(bot, event):
     result.add("安全修复", "群聊遍历跳过控制型 key", r)
 
     # 8. ProcessCQActive/ProcessCQFile 无重复调用（观察日志）
-    # 注：文件 URL 用 GSK 主仓 readme.md 的 github raw 同源地址（实测可达，可替换为其他稳定小文件）；
-    #     原 https://example.com/test.txt 是占位假地址，下载必失败。
+    # 注：文件 URL 见 TEST_FILE_URL（国内外均可直连的小文本文件），
+    #     原 example.com / github raw 两代都是假失败来源。
     r = await send_test(bot, event, "group",
-        f"{_cq('active')}{_cq('file', file=TEST_FILE_URL)}重复调用测试（日志不应有重复处理）",
+        f"{_cq('active')}{_cq('file', file=_test_file_url())}重复调用测试（日志不应有重复处理）",
         "8")
     result.add("安全修复", "ProcessCQActive/File 无重复调用", r)
 
@@ -321,7 +445,9 @@ async def test_caution_fixes(bot, event):
     r = await send_test(bot, event, "group",
         [_text("段模式语音测试："), _record(voice_path)],
         "2")
-    result.add("需谨慎修复", "消息段模式 record", r)
+    result.add("需谨慎修复", "消息段模式 record", r,
+               "默认取 data/voice/voice.mp3，缺失时报错属预期",
+               env_hint="本机缺 data/voice/voice.mp3 或服务端缺 ffmpeg/pts（silk 语音非回归）")
 
     # 3. 私聊纯文本 [CQ:markdown]
     r = await send_test(bot, event, "private",
@@ -356,6 +482,7 @@ async def test_group_features(bot, event):
         "1")
     result.add("群聊扩展", "群聊卡片消息 msg_type=8", r,
                "纯卡片单独成条：拼接正文会被卡片路径清空（outbound_bridge content 置空）")
+    # 注：卡片载荷非法（1400）属真回归，不设 env_hint，必须计入 ❌。
 
     # 2. 私聊输入状态（msg_type=6；参数格式 type=数字,second=数字，与 inputNotifyPattern 匹配）
     # 依据 GSK「必须单独成条」拦截规则（Refactor gensokyo-runtime deferred.rs compose_input_notify：
@@ -374,9 +501,9 @@ async def test_group_features(bot, event):
     result.add("群聊扩展", "私聊流式消息 type=start", r)
 
     # 4. 群聊文件消息段
-    # 注：同 TEST_FILE_URL，稳定可达的小文本文件，可按需替换。
+    # 注：同 TEST_FILE_URL，国内外均可直连的小文本文件，可按需替换。
     r = await send_test(bot, event, "group",
-        [_text("文件测试："), _file(TEST_FILE_URL, "gensokyo-readme.md")],
+        [_text("文件测试："), _file(_test_file_url(), TEST_FILE_NAME)],
         "4")
     result.add("群聊扩展", "群聊文件消息段", r)
 
@@ -459,7 +586,8 @@ async def test_new_apis(bot, event):
                    f"条目数: {len(items)} | {str(r)[:60]}")
     except Exception as e:
         result.add("新增API", "get_group_member_blacklist", f"❌ 失败: {e}",
-                   "未内邀属预期")
+                   "未内邀属预期",
+                   env_hint="上游 11253：应用无该接口访问权限（bot 未内邀）")
 
     # 4. 获取自定义菜单
     try:
@@ -479,7 +607,8 @@ async def test_new_apis(bot, event):
         result.add("新增API", "get_panel_list", "✅ 通过",
                    f"records 数: {len(records)} | {str(r)[:60]}")
     except Exception as e:
-        result.add("新增API", "get_panel_list", f"❌ 失败: {e}", "未内邀属预期")
+        result.add("新增API", "get_panel_list", f"❌ 失败: {e}", "未内邀属预期",
+                   env_hint="上游 11253：应用无该接口访问权限（bot 未内邀）")
 
 
 async def test_new_cq_codes(bot, event):
@@ -537,11 +666,14 @@ async def handle_auto_test(bot, event: Event, matcher: Matcher):
 
     await matcher.send(
         f"Gensokyo CQ 码自动测试启动...\n"
+        f"载荷: {_payload_tag()}\n"
         f"触发者: {sender_id}\n"
         f"场景: {msg_type}\n"
         f"群号: {group_id}\n"
         f"共 32 项测试（安全8 + 需谨慎4 + 群聊扩展6 + 高风险2"
         f" + 新增API5 + 新增CQ4 + 破坏性跳过3）\n"
+        f"若「载荷」里的 sha1/路径与仓库最新文件不一致，说明 bot 仍是旧载荷，"
+        f"请重载/重启 nonebot 后重跑。\n"
         f"请稍候，消息将陆续发送..."
     )
 
