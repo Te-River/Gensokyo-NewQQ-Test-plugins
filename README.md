@@ -10,11 +10,12 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
 
 | 项目 | 说明 |
 | --- | --- |
-| 触发命令 | `alltest` / `完全测试`（**不是** `自动测试`——旧版插件 docstring 写错过，发「自动测试」不会有任何反应） |
+| 触发命令 | `alltest` / `完全测试`（**不是** `自动测试`——旧版插件 docstring 写错过，发「自动测试」不会有任何反应；2026-11-27a 已改正 docstring） |
 | 权限 | 仅 SUPERUSERS（`.env` 里的 `SUPERUSERS=["QQ号"]`） |
 | 场景 | 群聊 / 私聊均可触发，无需 @ |
 | 覆盖 | 32 项：安全 8 + 需谨慎 4 + 群聊扩展 6 + 高风险 2 + 新增 API 5 + 新增 CQ 4 + 破坏性跳过 3 |
-| 产出 | 结束时回一条汇总报告（✅/⏭️/❌/⚠️ 环境受限 + 分组明细 + 载荷指纹） |
+| 产出 | 结束时回一条汇总报告（✅/⏭️/❌/⚠️ 环境受限 + 分组明细 + 编码/载荷自检 + 载荷指纹） |
+| 自检 | 启动消息与报告头都打印「编码 / 载荷自检」：文件编码、emoji 探针、载荷指纹 —— 一眼分辨是不是旧/被转码的副本（见第 5 节） |
 
 ---
 
@@ -39,10 +40,11 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
 
 ### 3. 30 秒确认「bot 到底在跑哪份文件」
 
-- 触发后，启动消息与报告头都会打印一行：
+- 触发后，启动消息与报告头都会打印（sha1 是**文件**指纹，payload_sha1 是**载荷形态**指纹）：
 
   ```
-  载荷: 2026-11-25c sha1=<10位> <插件文件的绝对路径>
+  载荷: 2026-11-27a sha1=<10位> <插件文件的绝对路径>
+  载荷指纹: rev=2026-11-27a file_sha1=<10位> payload_sha1=<10位>
   ```
 
 - 与仓库核对（任一不符 = 旧载荷或加载了别的副本）：
@@ -51,6 +53,10 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
   git -C <本仓路径> rev-parse --short HEAD
   (Get-FileHash <本仓路径>\CQ-all_test\__init__.py -Algorithm SHA1).Hash.ToLower().Substring(0, 10)
   ```
+
+- 为什么要两个指纹：文件被转码/重存会改 `file_sha1` 但不动载荷；反过来改了载荷，
+  两个都会变。`payload_sha1` 由 stream/input_notify/card/group_info/文件 URL 这几条
+  关键载荷的形态拼出来，所以「载荷改了没生效」也一眼看得出来。
 
 ### 4. 排查重复副本（同一台机器不要有两份 CQ-all_test）
 
@@ -80,6 +86,53 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
   nonebot 实例并不在本机（本机连 nonebot 都没装），它跑在另一台机器/另一个环境上：
   要让修复生效，必须把本仓更新（`git pull` 或拷贝 `CQ-all_test`）同步到**那台**机器，
   再按第 2 节重载/重启，并用第 3 节的载荷 sha1 复核。
+
+### 5. 编码自检：一眼看出「旧副本 / 被转码副本」
+
+2026-11-27 00:26 的真机报告长这样：
+
+```
+总计: 32 | ? 26 | ?? 3 | ? 0
+```
+
+emoji 被**逐字符替换成 `?`**（中文完好），而且**没有 ⚠️ 环境受限 栏、没有载荷指纹行**。
+两条结论同时成立：那份插件是旧版（连 11-25 加的 ⚠️ 栏都没有），并且被 GBK/CP936 转过码
+（一个 emoji 3~4 字节，落到 GBK 里没有对应字符，每个字节都变成 `?`）。
+从那以后，插件在**启动消息**和**报告头**都打「编码 / 载荷自检」：
+
+```
+--- 🔎 编码 / 载荷自检 ---
+文件: C:\path\plugins\CQ-all_test\__init__.py
+编码: utf-8（无 BOM） | 严格 UTF-8 解码: 通过 | 换行: CRLF | 大小: 48324 B
+Python: 3.12.10 | 默认编码: utf-8 | stdio: utf-8
+emoji 探针: ✅ ⏭️ ❌ ⚠️ → 完整 ✔（源码 全中 / 内存 4/4）
+载荷指纹: rev=2026-11-27a file_sha1=de2510b1ba payload_sha1=9e60fcc184
+stream 载荷: [CQ:stream,type:start,qq:<虚拟号>]（冒号语法，start 必须带 qq；旧形态 type=…,data=… 两侧都不认）
+同目录扫描: 45 个 .py，非 UTF-8 / 带 BOM: 0
+结论: ✅ 部署副本正常（编码与载荷指纹都与本仓最新文件一致）
+```
+
+判据与后果：
+
+| 自检项 | 含义 | 异常时的表现 |
+| --- | --- | --- |
+| 编码 / 严格 UTF-8 解码 | 源文件字节是不是规范 UTF-8（无 BOM） | 报告最前面挂「⚠️⚠️ 部署副本告警」并列出问题 |
+| emoji 探针（源码 + 内存两路） | ✅⏭️❌⚠️ 在源码字节里、在内存常量里是否都在 | 内存那路掉了 = 正在跑的就是 `?` 版本，报告标「这份报告不能当回归结论」 |
+| 载荷指纹 `payload_sha1` | stream/input_notify/card/group_info/文件 URL 的形态摘要 | 与仓库不一致 = 旧载荷 |
+| 同目录扫描 | 顺带体检同级插件 `.py` 的编码 | 逐个列出非 UTF-8 / 带 BOM 的文件 |
+
+另外，报告文本在返回前还会自检一遍：如果统计行里连 ✅⏭️❌⚠️ 都找不到（链路上还有别的地方
+在转码），就在报告最前面额外加一条告警。
+
+想单独体检整个仓（不必等机器人跑）：
+
+```powershell
+python tools/check_encoding.py          # 只体检，退出码 0 = 全部 UTF-8 无 BOM
+python tools/check_encoding.py --fix    # 就地转成 UTF-8 无 BOM（默认留 .bak 备份）
+```
+
+`--fix` 只能救「非 UTF-8 / 带 BOM」；如果 emoji 已经被 `?` 替换掉，信息已丢失，
+只能重新检出文件（脚本会直接说明并跳过）。
 
 ---
 
@@ -128,6 +181,49 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
 
 ```dotenv
 GENSOKYO_TEST_FILE_URL=https://your.host/test.txt
+```
+
+---
+
+## `[CQ:stream]` 用例载荷形态（2026-11-27 纠正）
+
+2026-11-27 00:26 的实机报告里，聊天窗口出现了一行字面量：
+
+```
+[CQ:stream,type=start,data={"content":"流式消息开始测试"}]
+```
+
+原因是**这个载荷形态两侧实现都不认**：
+
+| 侧 | 取证 | 认的形态 |
+| --- | --- | --- |
+| Go | `handlers/cqcode.go:41` `streamPattern = \[CQ:stream,type:(\w+),qq:(\d+)\]`；`handlers/cqcode_pipeline.go:157` 只取 type/qq | `[CQ:stream,type:start,qq:12345]` |
+| Rust | `crates/gensokyo-protocol/src/outbound.rs:1533` `stream_from_segment`：只取 `type`/`qq`，`qq` 必须纯数字 | 同上 |
+
+所以插件载荷已改成合法形态（冒号分隔，**start 必须带 qq** —— Go 拿 qq 当 `streamCache` 的键）：
+
+```
+[CQ:stream,type:start,qq=<触发者虚拟号>]私聊流式消息测试
+```
+
+同时这三条断言从「回执成功」升级为：
+
+1. **载荷形态本地合法** —— 用 `STREAM_CQ_RE` 校验；形态一退化（又写成 `type=…,data={…}`）直接 ❌，
+   不用等用户在聊天窗口里看见那行字；
+2. **回执成功** —— `retcode=0` / `status=ok`；
+3. **回执里没有字面量 `[CQ:stream`** —— 服务端没认这条码时会把整段当正文发出，此时回执照样
+   `retcode=0`，只断言「回执成功」就会被 ✅ 掩盖，所以必须查字面量。
+
+人工确认口径：服务端日志应出现 `[CQ:stream] 首片发送成功, stream_msg_id=…`；
+若回执 `message_id=0`，说明 SSE 上游没返回 id（Go 的降级路径），去看日志里的
+`[CQ:stream] 首片发送失败`。
+
+```text
+用例名: 私聊流式消息 type=start
+明细:   载荷: [CQ:stream,type:start,qq=10001]（start 必须带 qq）
+        | 断言: 载荷合法 + 回执成功 + 回执无字面量 [CQ:stream
+        | 回执: {"retcode":0,"status":"ok","data":{"message_id":…}}
+        | 确认口径: 日志应有「[CQ:stream] 首片发送成功」
 ```
 
 ---

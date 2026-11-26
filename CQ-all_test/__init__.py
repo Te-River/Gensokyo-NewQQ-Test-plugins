@@ -16,12 +16,21 @@ Gensokyo-NewQQ CQ 码自动化测试插件
 
 使用方法:
   将本文件放入 nonebot2 插件的加载目录，在 .env 中配置 SUPERUSERS 后
-  向机器人发送 "自动测试" 即可触发。
+  向机器人发送 "alltest"（或 "完全测试"）即可触发。
+  注：旧文案这里写的 "自动测试" 是错的，那个词不会触发任何东西。
+
+自检:
+  启动消息与报告头都会打印「编码 / 载荷自检」（文件编码 + emoji 探针 + 载荷指纹），
+  用来一眼分辨「跑的是不是本仓最新那份 UTF-8 原件」——2026-11-27 真机就出过
+  旧副本 + 被转码副本：emoji 全变 "?"、没有 ⚠️ 环境受限 栏、没有载荷指纹。
 """
 
 import asyncio
 import hashlib
 import json
+import os
+import re
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -83,6 +92,45 @@ def _cq(tag: str, **kwargs) -> str:
     """构建 CQ 码"""
     params = ",".join(f"{k}={v}" for k, v in kwargs.items())
     return f"[CQ:{tag},{params}]" if params else f"[CQ:{tag}]"
+
+
+# ---------- [CQ:stream] 载荷形态（2026-11-27 纠正） ----------
+# 两侧实现的真实现状（取证）：
+#   Go   handlers/cqcode.go:41   streamPattern = \[CQ:stream,type:(\w+),qq:(\d+)\]
+#        handlers/cqcode_pipeline.go:157  只取 submatch[1]=type / submatch[2]=qq
+#   Rust crates/gensokyo-protocol/src/outbound.rs:1533 stream_from_segment
+#        只取 type / qq（qq 必须纯数字，缺了就把整段按字面保留）
+# 也就是说**合法形态只有「[CQ:stream,type:<阶段>,qq:<数字>]」（冒号分隔）**。
+# 2026-11-27 00:26 真机报告里插件发的是
+#   [CQ:stream,type=start,data={"content":"流式消息开始测试"}]
+# 两侧都不认 → 整段字面量被当正文发给用户（聊天窗口里真看到了这行字），
+# 而回执照样 retcode=0、报告还是 ✅ —— 这就是「回执成功」掩盖载荷缺陷的典型。
+# start 必须带 qq：Go 用 qq 当 streamCache 的键（send_private_msg.go:113），
+# 缺了既进不了续片（mid）也进不了终片（finish）。
+STREAM_LITERAL = "[CQ:stream"
+STREAM_CQ_RE = re.compile(r"^\[CQ:stream,type:(start|mid|finish),qq:\d+\]$")
+
+
+def _stream_cq(kind: str, qq: str) -> str:
+    """构建合法形态的 [CQ:stream] 载荷（冒号分隔，见上面的取证）。"""
+    return f"[CQ:stream,type:{kind},qq:{qq}]"
+
+
+def _stream_payload_error(payload: str) -> str:
+    """载荷合法返回空串；非法返回可直接写进报告的失败原因。
+
+    这是本地断言：载荷形态一旦退化（比如又写回 type=…,data={…}），用例直接 ❌，
+    不必等用户在聊天窗口里看见那行字才发现。
+    """
+    if STREAM_CQ_RE.match(payload):
+        return ""
+    if ",type=" in payload:
+        return ("用了「=」分隔或 data= 载荷；Go 的 streamPattern 只认"
+                " [CQ:stream,type:<start|mid|finish>,qq:<纯数字>]"
+                "（handlers/cqcode.go:41），Rust 的 StreamPayload 同样只取 type/qq")
+    if ",qq:" not in payload:
+        return "缺 qq：start 阶段必须带 qq（Go 用 qq 当 streamCache 的键，缺了发不出去）"
+    return f"形态不匹配 {STREAM_CQ_RE.pattern}"
 
 
 def _seg(type_: str, **data) -> dict:
@@ -147,7 +195,7 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
 # （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
 # 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
 # 一眼就能确认 bot 实际加载的是哪一份文件。
-PLUGIN_REVISION = "2026-11-25c"
+PLUGIN_REVISION = "2026-11-27a"
 _PLUGIN_FILE = Path(__file__).resolve()
 try:
     PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
@@ -183,11 +231,247 @@ def _test_file_url() -> str:
     return plugin_config.gensokyo_test_file_url or TEST_FILE_URL
 
 
+# ---------- 编码 / 载荷自检（一眼看出「部署的是旧副本 / 被转码副本」） ----------
+# 2026-11-27 00:26 的真机报告写着：总计: 32 | ? 26 | ?? 3 | ? 0
+#   - 所有 emoji 被逐字符替换成 "?"（中文完好）→ 文件被 GBK/CP936 之类转过码；
+#   - 没有 ⚠️ 环境受限 栏、也没有载荷指纹行 → 跑的是 11-25 之前的旧版插件。
+# 只靠状态串分辨不出这两件事，所以启动消息与报告头都打印「编码自检」：
+# 文件编码（含 BOM / 严格 UTF-8 是否解得开）、emoji 探针（源码 + 内存两路）、载荷指纹。
+# 任一异常都在报告最前面挂号，并直接提示「部署的是旧/被转码的副本」。
+
+# emoji 探针：(码位, 报告里必须出现的形态)。这里故意写成 \uXXXX 转义 ——
+# 源文件被转码时转义本身不会变，探针才能老实报出「emoji 已经没了」。
+EMOJI_PROBE: tuple[tuple[str, str], ...] = (
+    ("\u2705", "✅"),
+    ("\u23ed\ufe0f", "⏭️"),
+    ("\u274c", "❌"),
+    ("\u26a0\ufe0f", "⚠️"),
+)
+
+# 同目录扫描上限（防止部署目录里塞了 node_modules 之类拖慢报告）
+MAX_ENC_SCAN_FILES = 400
+SKIP_SCAN_DIRS = {
+    ".git", "__pycache__", "node_modules", ".venv", "venv", "site-packages",
+    ".idea", ".vscode", ".mypy_cache", ".pytest_cache",
+}
+
+
+def _payload_samples() -> dict:
+    """真机回归最相关的几条载荷形态（改动会让 payload_sha1 变）。"""
+    return {
+        "stream": _stream_cq("start", "{qq}"),
+        "stream_rule": STREAM_CQ_RE.pattern,
+        "input_notify": _cq("input_notify", type="1", second="60"),
+        "card_keys": "title,desc,pic,url",
+        "group_info": "[CQ:group_info,field=member_count]",
+        "file_url": _test_file_url(),
+    }
+
+
+def _payload_digest() -> str:
+    """载荷指纹：与 PLUGIN_SHA1 互补 —— sha1 认「文件」，payload_sha1 认「载荷形态」。
+
+    转码/重存会改文件 sha1 但不动载荷；反过来改了载荷，两个指纹都会变。
+    两个都打出来，才能一句话回答「bot 到底在跑哪一版载荷」。
+    """
+    blob = json.dumps(_payload_samples(), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:10]
+
+
+def _source_probe() -> dict:
+    """读自己的源文件字节，判断编码、BOM 与转码痕迹。"""
+    info = {
+        "path": str(_PLUGIN_FILE), "bytes": 0, "bom": "", "utf8": None,
+        "decoded_by": "", "crlf": False, "fffd": 0, "emoji": {}, "error": "",
+    }
+    try:
+        raw = _PLUGIN_FILE.read_bytes()
+    except Exception as exc:  # 文件读不到也就没有编码结论，别把报告搞崩
+        info["error"] = f"读不到源文件（{exc}）"
+        return info
+    info["bytes"] = len(raw)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        info["bom"] = "UTF-8 BOM"
+    elif raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        info["bom"] = "UTF-16 BOM"
+    body = raw[3:] if info["bom"] == "UTF-8 BOM" else raw
+    text = ""
+    try:
+        text = body.decode("utf-8")
+        info["utf8"] = True
+        info["decoded_by"] = "utf-8"
+    except UnicodeDecodeError:
+        info["utf8"] = False
+        for encoding in ("gb18030", "utf-16", "cp1252"):
+            try:
+                text = body.decode(encoding)
+                info["decoded_by"] = encoding
+                break
+            except Exception:
+                continue
+    info["crlf"] = b"\r\n" in raw
+    if text:
+        info["fffd"] = text.count("\ufffd")
+        # 判定用码位（\uXXXX 转义，转码也改不动它），展示用字形
+        info["emoji"] = {mark: (code in text) for code, mark in EMOJI_PROBE}
+    return info
+
+
+def _memory_emoji_probe() -> dict:
+    """内存里的常量是否还带 emoji（被转码成 "?" 的第一现场）。"""
+    return {
+        "✅": STATUS_PASS.startswith("\u2705"),
+        "⏭️": STATUS_SKIP.startswith("\u23ed"),
+        "❌": STATUS_FAIL.startswith("\u274c"),
+        "⚠️": STATUS_ENV.startswith("\u26a0"),
+    }
+
+
+def _encoding_verdict(src: dict, mem: dict) -> tuple:
+    """返回 (是否正常, 问题列表)。问题列表能直接写进报告。"""
+    problems = []
+    if src["error"]:
+        problems.append(src["error"])
+    if src["bom"]:
+        problems.append(f"源码带 {src['bom']}（本仓要求 UTF-8 无 BOM）")
+    if src["utf8"] is False:
+        problems.append(
+            f"源码不是严格 UTF-8（只能按 {src['decoded_by'] or '未知编码'} 解出）→ 被转过码")
+    if src["fffd"]:
+        problems.append(f"源码含 {src['fffd']} 个 U+FFFD 替换字符 → 被转过码")
+    missing = [mark for mark, ok in src["emoji"].items() if not ok]
+    if src["emoji"] and missing:
+        problems.append(
+            f"源码里已找不到 emoji 探针 {' '.join(missing)} → 旧副本或被逐字符替换")
+    broken = [mark for mark, ok in mem.items() if not ok]
+    if broken:
+        problems.append(f"内存常量已不含 {' '.join(broken)}（emoji 变成 ? 的典型症状）")
+    return (not problems), problems
+
+
+def _encoding_alarm(problems: list) -> list:
+    return [
+        "⚠️⚠️ 部署副本告警：当前加载的不是本仓最新 UTF-8 原件",
+        "",
+        *[f"  - {problem}" for problem in problems],
+        "",
+        "  典型成因（2026-11-27 00:26 真机报告即此）：旧版插件 + 被 GBK/CP936 转过码，",
+        "  emoji 全变 ?、没有 ⚠️ 环境受限 栏、也没有本自检块。这种报告不能当回归结论。",
+        "  处置：① 核对上面「文件」路径确实是仓库里这一份（同一台机器别放两份副本）；",
+        "        ② 用 UTF-8 无 BOM 重新检出/复制；③ 让 nonebot 重载或重启后再跑。",
+    ]
+
+
+def _scan_plugin_encodings() -> dict:
+    """扫「插件目录」下其它 .py 的编码，找出非 UTF-8 / 带 BOM 的文件。
+
+    部署形态有两种：整个仓放进插件目录（则扫全仓），或只放 CQ-all_test 一个包
+    （则扫同级插件）。两种都对得上，属于 best-effort 体检，失败不影响主流程。
+    """
+    root = _PLUGIN_FILE.parent.parent
+    rows, total, truncated = [], 0, False
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_SCAN_DIRS]
+            for name in filenames:
+                if not name.endswith(".py"):
+                    continue
+                path = Path(dirpath) / name
+                if path == _PLUGIN_FILE:
+                    continue
+                total += 1
+                if total > MAX_ENC_SCAN_FILES:
+                    truncated = True
+                    break
+                try:
+                    raw = path.read_bytes()
+                except Exception:
+                    continue
+                note = ""
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    note = "UTF-8 BOM"
+                else:
+                    try:
+                        raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        note = "非 UTF-8"
+                if note:
+                    try:
+                        shown = path.relative_to(root).as_posix()
+                    except ValueError:
+                        shown = path.as_posix()
+                    rows.append(f"{shown}（{note}）")
+            if truncated:
+                break
+    except Exception as exc:
+        return {"root": str(root), "total": total, "bad": rows, "error": str(exc)}
+    return {"root": str(root), "total": total, "bad": rows, "error": ""}
+
+
+def _encoding_report_lines() -> list:
+    """报告头的编码自检块（异常时置顶报警）。"""
+    src = _source_probe()
+    mem = _memory_emoji_probe()
+    ok, problems = _encoding_verdict(src, mem)
+    scan = _scan_plugin_encodings()
+    emoji_ok = bool(src["emoji"]) and all(src["emoji"].values()) and all(mem.values())
+    utf8_state = {True: "通过", False: "失败", None: "无法判断"}[src["utf8"]]
+    lines = []
+    if not ok:
+        lines.extend(_encoding_alarm(problems))
+        lines.append("")
+    lines.extend([
+        "--- 🔎 编码 / 载荷自检 ---",
+        f"文件: {src['path']}",
+        f"编码: {src['decoded_by'] or '未知'}（{src['bom'] or '无 BOM'}）"
+        f" | 严格 UTF-8 解码: {utf8_state}"
+        f" | 换行: {'CRLF' if src['crlf'] else 'LF'}"
+        f" | 大小: {src['bytes']} B",
+        f"Python: {sys.version.split()[0]} | 默认编码: {sys.getdefaultencoding()}"
+        f" | stdio: {getattr(sys.stdout, 'encoding', '未知')}",
+        f"emoji 探针: {' '.join(mark for _, mark in EMOJI_PROBE)}"
+        f" → {'完整 ✔' if emoji_ok else '缺失 ✘'}"
+        f"（源码 {'全中' if src['emoji'] and all(src['emoji'].values()) else '有缺'}"
+        f" / 内存 {sum(1 for value in mem.values() if value)}/{len(mem)}）",
+        f"载荷指纹: rev={PLUGIN_REVISION} file_sha1={PLUGIN_SHA1}"
+        f" payload_sha1={_payload_digest()}",
+        "stream 载荷: " + _stream_cq("start", "<虚拟号>")
+        + "（冒号语法，start 必须带 qq；旧形态 type=…,data=… 两侧都不认）",
+        f"同目录扫描: {scan['total']} 个 .py，非 UTF-8 / 带 BOM: "
+        f"{'扫描失败' if scan['error'] else len(scan['bad'])}",
+    ])
+    for row in scan["bad"]:
+        lines.append(f"  ⚠️ {row}")
+    if scan["error"]:
+        lines.append(f"  （{scan['error']}）")
+    lines.append("结论: " + (
+        "✅ 部署副本正常（编码与载荷指纹都与本仓最新文件一致）" if ok
+        else "❌ 编码自检未通过，见上方告警（这份报告不能当回归结论）"))
+    lines.append("")
+    return lines
+
+
+def _encoding_brief() -> str:
+    """启动消息用的一行版编码自检。"""
+    src = _source_probe()
+    mem = _memory_emoji_probe()
+    ok, problems = _encoding_verdict(src, mem)
+    state = "✅ 正常" if ok else "⚠️ 异常: " + "；".join(problems)
+    return (
+        f"编码自检: {state}\n"
+        f"  文件: {src['decoded_by'] or '未知'}（{src['bom'] or '无 BOM'}）"
+        f" | emoji 探针: {'完整' if all(mem.values()) else '缺失'}"
+        f" | 载荷指纹: rev={PLUGIN_REVISION} payload_sha1={_payload_digest()}")
+
+
 # ---------- 测试结果收集器 ----------
 
 STATUS_PASS = "✅ 通过"
 STATUS_SKIP = "⏭️ 跳过"
 STATUS_FAIL = "❌ 失败"
+# 「环境受限」一栏的标题也做成常量：编码自检（_memory_emoji_probe）要拿它当 ⚠️ 探针，
+# 硬编码字面量的话，哪天这行被转码就只剩一份坏样本可以比对。
+STATUS_ENV = "⚠️ 环境受限"
 
 # 状态串是「固定前缀 + 可选原因」的形态，例如：
 #   "✅ 通过" / "✅ 通过（event 无 message_id）"
@@ -273,15 +557,19 @@ class TestResult:
             "===== Gensokyo CQ 码自动测试报告 =====",
             f"测试时间: {time.strftime('%Y-%m-%d %H:%M:%S')}",
             f"载荷: {_payload_tag()}",
+        ]
+        # 编码 / 载荷自检块紧跟载荷行：旧副本、被转码副本、载荷形态退化都在这里现形
+        lines.extend(_encoding_report_lines())
+        lines.extend([
             f"耗时: {elapsed:.1f}s",
-            f"总计: {total} | ✅ {passed} | ⏭️ {skipped} | ❌ {failed} | ⚠️ 环境受限 {env}",
+            f"总计: {total} | ✅ {passed} | ⏭️ {skipped} | ❌ {failed} | {STATUS_ENV} {env}",
             f"核对: ✅{passed}+⏭️{skipped}+❌{failed}+⚠️{env}"
             f" = {accounted} / 总计 {total}"
             f" → {'一致 ✔' if accounted == total else '不一致 ✘'}",
             "口径: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查）"
             " ⚠️=环境受限（上游错误码/本机缺依赖/外部 URL 不可达，不计入回归失败）",
             "",
-        ]
+        ])
         if unknown:
             names = ", ".join(t["name"] for t in self.tests
                               if self.classify(t) == "unknown")
@@ -291,7 +579,7 @@ class TestResult:
         # 环境受限单列（不计入 ❌）
         env_items = [t for t in self.tests if self.classify(t) == "env"]
         if env_items:
-            lines.append(f"--- ⚠️ 环境受限（不计入 ❌，共 {len(env_items)} 项） ---")
+            lines.append(f"--- {STATUS_ENV}（不计入 ❌，共 {len(env_items)} 项） ---")
             for t in env_items:
                 lines.append(f"  {t['name']} → {self.env_reason(t)}")
                 lines.append(f"    原始状态: {t['status']}")
@@ -326,7 +614,19 @@ class TestResult:
             lines.append("")
 
         lines.append("====================================")
-        return "\n".join(lines)
+        text = "\n".join(lines)
+
+        # 报告自身也要过一遍 emoji 探针：如果这份文本里已经找不到 ✅⏭️❌⚠️，
+        # 说明链路上还有地方在转码（本文件、matcher.send 的编码、或者对端），
+        # 这正是 2026-11-27 报告「总计: 32 | ? 26 | ?? 3 | ? 0」的形态，必须显式报警。
+        lost = [code for code, _ in EMOJI_PROBE if code not in text]
+        if lost:
+            text = (
+                "⚠️⚠️ 报告自身 emoji 缺失（"
+                + " ".join(f"\\u{ord(code):04x}" for code in lost) + "）：这份报告的统计行"
+                "已经退化成 ? 形态，不能当回归结论。先看下面「编码 / 载荷自检」块，"
+                "大概率跑的是旧/被转码副本。\n" + text)
+        return text
 
 
 result = TestResult()
@@ -335,30 +635,60 @@ result = TestResult()
 # ---------- 测试发送辅助 ----------
 
 
-async def send_test(bot, event, msg_type: str, message, label: str):
-    """发送测试消息并返回结果"""
+# 最近一次 call_api 的原始回执（截断展示用）。
+# 明细里带上它能一眼看出「服务端到底回了什么」，而不是只有一句 ✅。
+_LAST_RECEIPT: dict = {"raw": ""}
+
+
+def _last_receipt(limit: int = 200) -> str:
+    raw = _LAST_RECEIPT.get("raw", "")
+    return raw if len(raw) <= limit else raw[:limit] + "…"
+
+
+async def _call_api(bot, event, msg_type: str, message):
+    """按场景选 action 名发一条消息，返回原始回执。"""
+    if msg_type in ("group", "card"):
+        gid = plugin_config.gensokyo_test_group_id or event.group_id
+        return await bot.call_api("send_group_msg", group_id=gid, message=message)
+    if msg_type in ("private", "stream", "input_notify"):
+        uid = plugin_config.gensokyo_test_user_id or event.user_id
+        return await bot.call_api("send_private_msg", user_id=uid, message=message)
+    if msg_type == "wakeup":
+        uid = plugin_config.gensokyo_test_user_id or event.user_id
+        return await bot.call_api("send_private_msg_wakeup", user_id=uid, message=message)
+    raise ValueError(f"未知 msg_type: {msg_type}")
+
+
+async def send_test(bot, event, msg_type: str, message, label: str,
+                    forbid: tuple = ()):
+    """发送测试消息并返回状态串（✅ 前缀 = 通过，❌ 前缀 = 失败）。
+
+    forbid: 回执/异常文本里**不允许**出现的字面量（如 "[CQ:stream"）。
+            2026-11-27 的教训：CQ 码形态两侧都不认时，服务端把整段字面量当正文
+            发给了用户，回执照样 retcode=0 —— 只断言「回执成功」就会把它 ✅ 掉。
+            命中 forbid 一律判 ❌，并在明细里带出回执原文。
+    """
+    _LAST_RECEIPT["raw"] = ""
     try:
-        if msg_type == "group":
-            gid = plugin_config.gensokyo_test_group_id or event.group_id
-            await bot.call_api("send_group_msg", group_id=gid, message=message)
-        elif msg_type == "private":
-            uid = plugin_config.gensokyo_test_user_id or event.user_id
-            await bot.call_api("send_private_msg", user_id=uid, message=message)
-        elif msg_type == "wakeup":
-            uid = plugin_config.gensokyo_test_user_id or event.user_id
-            await bot.call_api("send_private_msg_wakeup", user_id=uid, message=message)
-        elif msg_type == "card":
-            gid = plugin_config.gensokyo_test_group_id or event.group_id
-            await bot.call_api("send_group_msg", group_id=gid, message=message)
-        elif msg_type == "stream":
-            uid = plugin_config.gensokyo_test_user_id or event.user_id
-            await bot.call_api("send_private_msg", user_id=uid, message=message)
-        elif msg_type == "input_notify":
-            uid = plugin_config.gensokyo_test_user_id or event.user_id
-            await bot.call_api("send_private_msg", user_id=uid, message=message)
-        return "✅ 通过"
+        resp = await _call_api(bot, event, msg_type, message)
     except Exception as e:
+        _LAST_RECEIPT["raw"] = str(e)
         return f"❌ 失败: {e}"
+    raw = str(resp)
+    _LAST_RECEIPT["raw"] = raw
+
+    for literal in forbid:
+        if literal in raw:
+            return (f"❌ 失败: 回执里出现了字面量 {literal} —— 服务端没认这条码、"
+                    f"已把整段当正文发出；回执: {_last_receipt()}")
+    if isinstance(resp, dict):
+        retcode = resp.get("retcode", resp.get("ret_code"))
+        status = resp.get("status")
+        if isinstance(retcode, int) and retcode != 0:
+            return f"❌ 失败: 回执 retcode={retcode} status={status} 回执: {_last_receipt()}"
+        if isinstance(status, str) and status.lower() not in ("ok", "async", "accepted"):
+            return f"❌ 失败: 回执 status={status} 回执: {_last_receipt()}"
+    return "✅ 通过"
 
 
 def _trigger_msg_id(event) -> str:
@@ -495,10 +825,33 @@ async def test_group_features(bot, event):
                "纯 CQ 码单独成条（规避 msg_type=6 混发正文拦截）")
 
     # 3. 私聊流式消息（type=start）
-    r = await send_test(bot, event, "stream",
-        f"{_cq('stream', type='start', data='{\"content\":\"流式消息开始测试\"}')}私聊流式消息测试",
-        "3")
-    result.add("群聊扩展", "私聊流式消息 type=start", r)
+    # 载荷形态见文件头「[CQ:stream] 载荷形态」一节：必须是
+    #   [CQ:stream,type:start,qq:<虚拟号>]（冒号分隔，start 必须带 qq）。
+    # 旧载荷 [CQ:stream,type=start,data={"content":"…"}] 两侧实现都不认
+    # （Go handlers/cqcode.go:41、Rust outbound.rs stream_from_segment），
+    # 整段字面量会被当正文发给用户，而回执 retcode=0 —— 所以断言升级成三条：
+    #   ① 载荷形态本地合法；② 回执成功；③ 回执里没有字面量 [CQ:stream。
+    stream_qq = str(getattr(event, "user_id", "") or "10001")
+    stream_payload = _stream_cq("start", stream_qq)
+    stream_payload_error = _stream_payload_error(stream_payload)
+    if stream_payload_error:
+        result.add("群聊扩展", "私聊流式消息 type=start",
+                   f"❌ 失败: 载荷形态非法 —— {stream_payload_error}",
+                   f"载荷: {stream_payload}")
+    else:
+        r = await send_test(bot, event, "stream",
+            f"{stream_payload}私聊流式消息测试", "3",
+            forbid=(STREAM_LITERAL,))
+        receipt = _last_receipt(160)
+        zero_id = ""
+        if re.search(r'"message_id"\s*:\s*"?0"?', receipt):
+            zero_id = ("；注意回执 message_id=0（Go 降级路径 = SSE 上游没返回 id，"
+                       "查日志「[CQ:stream] 首片发送失败」）")
+        result.add("群聊扩展", "私聊流式消息 type=start", r,
+                   f"载荷: {stream_payload}（start 必须带 qq）"
+                   f" | 断言: 载荷合法 + 回执成功 + 回执无字面量 {STREAM_LITERAL}"
+                   f" | 回执: {receipt}{zero_id}"
+                   f" | 确认口径: 日志应有「[CQ:stream] 首片发送成功」")
 
     # 4. 群聊文件消息段
     # 注：同 TEST_FILE_URL，国内外均可直连的小文本文件，可按需替换。
@@ -667,6 +1020,8 @@ async def handle_auto_test(bot, event: Event, matcher: Matcher):
     await matcher.send(
         f"Gensokyo CQ 码自动测试启动...\n"
         f"载荷: {_payload_tag()}\n"
+        f"{_encoding_brief()}\n"
+        f"stream 载荷: {_stream_cq('start', '<虚拟号>')}（start 必须带 qq）\n"
         f"触发者: {sender_id}\n"
         f"场景: {msg_type}\n"
         f"群号: {group_id}\n"
