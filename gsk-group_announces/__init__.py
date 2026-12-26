@@ -19,7 +19,7 @@ get_group_announces 测试插件
 错误码：11253 应用无接口访问权限（该接口仅白名单机器人可用）；
 缺少 group_id 回 retcode:1400；群 OpenID 反查失败或上游调用失败回 retcode:100。
 注：官方响应结构与 cursor 格式尚未完全核验，待联调确认；字段以 fork 的
-GetGroupAnnounces 实现为准（announces[] 空列表归一为 []）。
+GetGroupAnnounces 实现为准（announces[] 空列表统一转成 []）。
 """
 
 from nonebot import on_command
@@ -62,7 +62,7 @@ async def handle_group_announces_test(
     next_cursor = result.get("next_cursor") or ""
 
     if not announces:
-        lines = ["📭 本群暂无公告（上游返回 nil 时服务端归一为 []，属契约行为）"]
+        lines = ["📭 本群暂无公告（上游返回 nil 时服务端统一转成 []，属契约行为）"]
     else:
         lines = [f"📢 群公告共 {len(announces)} 条："]
         for i, item in enumerate(announces, start=1):

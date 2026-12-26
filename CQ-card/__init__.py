@@ -10,7 +10,7 @@
   3) wakeup 卡：send_private_msg_wakeup 卡片召回（原「丢弃+warn」，现支持；
      卡片因 pic/url 缺失被跳过时末尾仍发占位唤醒）；
   4) markdown+卡片：C2C Markdown(MsgType=2)+card → 卡片作独立 msg_type=8
-     消息补发，共 2 次发送（群聊侧维持「markdown 优先、卡片丢弃」口径）。
+     消息补发，共 2 次发送（群聊侧维持「markdown 优先、卡片丢弃」规则）。
 
 字段约束（平台校验，非仓库预校验）：
 - title 必填 1~50 字符、desc 必填 1~200 字符、pic_url/url https 且 ≤1024 字节——
@@ -90,7 +90,7 @@ async def handle_card(bot: Bot, event: Event):
         lines.append(f"❌ markdown+卡片失败：{e}")
 
     lines.append(
-        "口径：title 1~50 / desc 1~200 / pic_url、url https≤1024 字节为平台校验"
+        "字段限制：title 1~50 / desc 1~200 / pic_url、url https≤1024 字节为平台校验"
         "（超长回 1400、整条不发送；Go 侧不预校验，区别于仓库预校验）；"
         "pic/url 缺失时 Gensokyo 丢弃卡片、正文以文本照常发出。"
     )

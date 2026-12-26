@@ -7,10 +7,10 @@ send_private_msg suggest_prompt 自动建议测试插件（Phase 2，官方 2026
 
 契约（主仓 handlers/send_private_msg.go mapSuggestPrompts + docs/本版新增功能.md）：
 - 校验：≤3 条、每条 ≤20 Unicode 码点、非空/非纯空白；违规回 retcode:1400 回执
-  （仓库预校验，不触碰上游、不投递消息）。官方口径「20 汉字」vs 仓库实现
+  （仓库预校验，不触碰上游、不投递消息）。官方说法「20 汉字」vs 仓库实现
   Unicode 码点的差异待联调确认。
 - 适用路径：文本 / Markdown / 流式。流式仅终片携带（InputState=20）且不再发 10
-  （官方口径「仅 20 可携带」；**20 片形态待联调抓包确认**——本插件按写约时口径标注）。
+  （官方说法「仅 20 可携带」；**20 片形态待联调抓包确认**——本插件按写约时的说明标注）。
 - 边界：send_private_msg_wakeup 路径不携带（范围外）；文本 + [CQ:card] 转
   MsgType=8 时不附（防官方 40061001 拒整条）。这两条是 wire 层行为，插件侧
   无法直接断言「没带」，只在报告里列契约、待联调抓包。
@@ -105,7 +105,7 @@ async def handle_suggest_test(bot: Bot, event: Event, args: Message = CommandArg
             )
             lines.append(
                 f"✅ 合法·流式路径：start+finish 回执成功 {str(r)[:50]}"
-                " | suggest 应随终片 InputState=20 携带且不再发 10（官方口径；20 片形态待联调抓包）"
+                " | suggest 应随终片 InputState=20 携带且不再发 10（官方说法；20 片形态待联调抓包）"
             )
         except Exception as e:
             lines.append(f"❌ 合法·流式路径失败：{e}")
@@ -123,6 +123,6 @@ async def handle_suggest_test(bot: Bot, event: Event, args: Message = CommandArg
     lines.append(
         "契约备注：wakeup 路径不携带 suggest_prompt；文本+[CQ:card] 转 MsgType=8 时不附"
         "（wire 层行为，插件无法直接断言，待联调抓包）；官方「20 汉字」vs 仓库"
-        " Unicode 码点口径差异待联调确认。"
+        " Unicode 码点计数差异待联调确认。"
     )
     await suggest_test.finish("\n".join(lines))

@@ -14,7 +14,7 @@ Gensokyo-NewQQ CQ 码自动化测试插件
     + Phase 2: get_group_announces、suggest_prompt 合法/违规、撤回幂等
   - 新增CQ码 (6项): md-only markdown 段回归, group_info 展开, set_group 防误触
     + Phase 2: [CQ:at,qq=all] @全体、单聊卡片 msg_type=8
-  - 新增事件 (4项): 官方 2026-12 四个入站事件，只能观测不能主动触发（⏭️ 口径）
+  - 新增事件 (4项): 官方 2026-12 四个入站事件，只能观测不能主动触发（报告一律标 ⏭️）
   - 破坏性操作 (3项): 不自动执行，附手动验证指引
   注: Phase 2 各项面向主仓 PR #77（未合并）行为，旧构建下相关项 ❌/⚠️ 属预期。
 
@@ -199,7 +199,7 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
 # （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
 # 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
 # 一眼就能确认 bot 实际加载的是哪一份文件。
-PLUGIN_REVISION = "2026-12-26b"
+PLUGIN_REVISION = "2026-12-26c"
 _PLUGIN_FILE = Path(__file__).resolve()
 try:
     PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
@@ -570,7 +570,7 @@ class TestResult:
             f"核对: ✅{passed}+⏭️{skipped}+❌{failed}+⚠️{env}"
             f" = {accounted} / 总计 {total}"
             f" → {'一致 ✔' if accounted == total else '不一致 ✘'}",
-            "口径: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查）"
+            "图例: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查）"
             " ⚠️=环境受限（上游错误码/本机缺依赖/外部 URL 不可达，不计入回归失败）",
             "",
         ])
@@ -800,7 +800,7 @@ async def test_group_features(bot, event):
     """测试群聊扩展能力 (6项) — gsk 011 后保留能力"""
 
     # 1. 群聊卡片消息（msg_type=8）
-    # 载荷按官方 [CQ:card] 口径构造：Go 侧组装只识别 title/desc/pic/url 四键
+    # 载荷按官方 [CQ:card] 标准构造：Go 侧组装只识别 title/desc/pic/url 四键
     # （docs/cq码/扩展CQ码/扩展cq码-cq-card.md、handlers/outbound_bridge.go applyGroupCard）。
     # title 必填 1~50 字符、desc 必填 1~200 字符（对应官方 content.title/description），
     # pic/url 必填 ≤1024 字节（缺失时卡片被丢弃）。
@@ -855,7 +855,7 @@ async def test_group_features(bot, event):
                    f"载荷: {stream_payload}（start 必须带 qq）"
                    f" | 断言: 载荷合法 + 回执成功 + 回执无字面量 {STREAM_LITERAL}"
                    f" | 回执: {receipt}{zero_id}"
-                   f" | 确认口径: 日志应有「[CQ:stream] 首片发送成功」")
+                   f" | 确认方法: 日志应有「[CQ:stream] 首片发送成功」")
 
     # 4. 群聊文件消息段
     # 注：同 TEST_FILE_URL，国内外均可直连的小文本文件，可按需替换。
@@ -912,7 +912,7 @@ async def test_new_apis(bot, event):
                                message="suggest_prompt 自动建议测试",
                                suggest_prompt=["第一条建议", "第二条建议", "第三条建议"])
         result.add("新增API", "send_private_msg suggest_prompt（合法 3 条）", "✅ 通过",
-                   f"回执成功: {str(r)[:60]} | 人工确认口径：客户端应收到 suggest 建议；"
+                   f"回执成功: {str(r)[:60]} | 人工确认方法：客户端应收到 suggest 建议；"
                    f"流式终片 InputState=20 携带形态待联调抓包确认（回执不反映是否真实下发）")
     except Exception as e:
         result.add("新增API", "send_private_msg suggest_prompt（合法 3 条）", f"❌ 失败: {e}")
@@ -1021,8 +1021,8 @@ async def test_new_apis(bot, event):
         r = await bot.call_api("send_group_msg", group_id=gid,
                                message="撤回幂等测试消息（将被自动撤回）")
         if isinstance(r, dict):
-            # 兼容完整信封与 data 段两口径（主仓回执信封 message_id 嵌在 data 内）；
-            # 实际口径待活体探针确认
+            # 兼容完整信封与 data 段两种结构（主仓回执信封 message_id 嵌在 data 内）；
+            # 实际结构待活体探针确认
             mid = str(r.get("message_id") or (r.get("data") or {}).get("message_id") or "")
         else:
             m = re.search(r"""['"]message_id['"]\s*:\s*['"]?(\d+)""", str(r))
@@ -1076,13 +1076,13 @@ async def test_new_cq_codes(bot, event):
     # 5. [CQ:at,qq=all] @全体（官方 2026-12-11 新增）：群聊渲染 <qqbot-at-everyone />
     #    （CQ 文本 + Markdown 全路径）；C2C 剥离不产出。QQ 侧约束（发送者需群管理员、
     #    每群每天 1 次）仓库不校验，真实渲染与限额待联调确认；本用例会消耗当日配额。
-    # forbid 防假绿（仿流式用例先例）：旧构建不产出 <qqbot-at-everyone /> 时，
+    # forbid 检查防止假成功（仿流式用例先例）：旧构建不产出 <qqbot-at-everyone /> 时，
     # 回执若带出 [CQ:at,qq=all] 字面量即判 ❌，不被「回执成功」掩盖
     r = await send_test(bot, event, "group",
         "[CQ:at,qq=all] @全体渲染测试", "5",
         forbid=("[CQ:at,qq=all]",))
     result.add("新增CQ码", "[CQ:at,qq=all] @全体渲染", r,
-               "回执成功不证明渲染生效：人工确认口径——群成员应看到官方 @全体成员 标签"
+               "回执成功不证明渲染生效：人工确认方法——群成员应看到官方 @全体成员 标签"
                "（<qqbot-at-everyone /> 渲染）；消息中出现 [CQ:at,qq=all] 字面量则解析失败"
                "（本用例已内置该字面量 forbid 检查）；需 Phase 2 构建（主仓 PR #77 未合并）",
                env_hint="QQ 平台约束：@全体需发送者群管理员且每群每天 1 次（拒绝码待联调）；或私聊触发未配 gensokyo_test_group_id")
@@ -1098,15 +1098,15 @@ async def test_new_cq_codes(bot, event):
     r = await send_test(bot, event, "private",
         _cq("card", data=card_json_c2c), "6")
     result.add("新增CQ码", "单聊卡片消息 msg_type=8（纯卡）", r,
-               "回执成功不证明卡片已按 msg_type=8 下发：人工确认口径——私聊应收到独立卡片消息；"
+               "回执成功不证明卡片已按 msg_type=8 下发：人工确认方法——私聊应收到独立卡片消息；"
                "字段长度约束（title 1~50 / desc 1~200 / pic_url、url https≤1024）为平台校验"
                "（超长回 1400、Go 侧不预校验，区别于仓库预校验）；需 Phase 2 构建")
 
 
 async def test_new_events(bot, event):
     """官方 2026-12 新增入站事件 (4项) — 插件侧只能观测、不能主动触发：
-    均需群设置变更/平台推送，不硬造触发路径，一律 ⏭️（环境受限口径）；
-    观测口径 = Gensokyo 日志「[观测]」行。后三项需 enabled_handlers 手动开启。"""
+    均需群设置变更/平台推送，不硬造触发路径，一律 ⏭️（按环境受限处理）；
+    观测方式 = Gensokyo 日志「[观测]」行。后三项需 enabled_handlers 手动开启。"""
 
     result.add("新增事件", "GROUP_BOT_RECV_SCOPE_CHANGE", "⏭️ 跳过",
                "入站事件：群「接收消息范围」设置变更（all/only_mention/mention_and_context，"

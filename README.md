@@ -44,8 +44,8 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
 - 触发后，启动消息与报告头都会打印（sha1 是**文件**指纹，payload_sha1 是**载荷形态**指纹）：
 
   ```
-  载荷: 2026-12-26b sha1=<10位> <插件文件的绝对路径>
-  载荷指纹: rev=2026-12-26b file_sha1=<10位> payload_sha1=<10位>
+  载荷: 2026-12-26c sha1=<10位> <插件文件的绝对路径>
+  载荷指纹: rev=2026-12-26c file_sha1=<10位> payload_sha1=<10位>
   ```
 
 - 与仓库核对（任一不符 = 旧载荷或加载了别的副本）：
@@ -104,10 +104,10 @@ emoji 被**逐字符替换成 `?`**（中文完好），而且**没有 ⚠️ �
 ```
 --- 🔎 编码 / 载荷自检 ---
 文件: C:\path\plugins\CQ-all_test\__init__.py
-编码: utf-8（无 BOM） | 严格 UTF-8 解码: 通过 | 换行: CRLF | 大小: 58606 B
+编码: utf-8（无 BOM） | 严格 UTF-8 解码: 通过 | 换行: CRLF | 大小: 58633 B
 Python: 3.12.10 | 默认编码: utf-8 | stdio: utf-8
 emoji 探针: ✅ ⏭️ ❌ ⚠️ → 完整 ✔（源码 全中 / 内存 4/4）
-载荷指纹: rev=2026-12-26b file_sha1=20aab1064a payload_sha1=9e60fcc184
+载荷指纹: rev=2026-12-26c file_sha1=9821c4d90e payload_sha1=9e60fcc184
 stream 载荷: [CQ:stream,type:start,qq:<虚拟号>]（冒号语法，start 必须带 qq；旧形态 type=…,data=… 两侧都不认）
 同目录扫描: 48 个 .py，非 UTF-8 / 带 BOM: 0
 结论: ✅ 部署副本正常（编码与载荷指纹都与本仓最新文件一致）
@@ -137,7 +137,7 @@ python tools/check_encoding.py --fix    # 就地转成 UTF-8 无 BOM（默认留
 
 ---
 
-## CQ-all_test 报告口径（2026-11-25 修复）
+## CQ-all_test 报告图例说明（2026-11-25 修复）
 
 ### 计数一律按状态前缀判定
 
@@ -149,7 +149,7 @@ python tools/check_encoding.py --fix    # 就地转成 UTF-8 无 BOM（默认留
 ```
 总计: 32 | ✅ 24 | ⏭️ 3 | ❌ 0 | ⚠️ 环境受限 5
 核对: ✅24+⏭️3+❌0+⚠️5 = 32 / 总计 32 → 一致 ✔
-口径: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查） ⚠️=环境受限（上游错误码/本机缺依赖/外部 URL 不可达，不计入回归失败）
+图例: ✅=通过 ⏭️=跳过 ❌=疑似回归失败（需排查） ⚠️=环境受限（上游错误码/本机缺依赖/外部 URL 不可达，不计入回归失败）
 ```
 
 恒等式 `✅ + ⏭️ + ❌ + ⚠️ == 总计` 必须成立；不成立会直接在报告里打出 `不一致 ✘`。
@@ -215,7 +215,7 @@ GENSOKYO_TEST_FILE_URL=https://your.host/test.txt
 3. **回执里没有字面量 `[CQ:stream`** —— 服务端没认这条码时会把整段当正文发出，此时回执照样
    `retcode=0`，只断言「回执成功」就会被 ✅ 掩盖，所以必须查字面量。
 
-人工确认口径：服务端日志应出现 `[CQ:stream] 首片发送成功, stream_msg_id=…`；
+人工确认方法：服务端日志应出现 `[CQ:stream] 首片发送成功, stream_msg_id=…`；
 若回执 `message_id=0`，说明 SSE 上游没返回 id（Go 的降级路径），去看日志里的
 `[CQ:stream] 首片发送失败`。
 
@@ -224,7 +224,7 @@ GENSOKYO_TEST_FILE_URL=https://your.host/test.txt
 明细:   载荷: [CQ:stream,type:start,qq=10001]（start 必须带 qq）
         | 断言: 载荷合法 + 回执成功 + 回执无字面量 [CQ:stream
         | 回执: {"retcode":0,"status":"ok","data":{"message_id":…}}
-        | 确认口径: 日志应有「[CQ:stream] 首片发送成功」
+        | 确认方法: 日志应有「[CQ:stream] 首片发送成功」
 ```
 
 ---

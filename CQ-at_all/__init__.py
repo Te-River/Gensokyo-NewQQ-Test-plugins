@@ -48,7 +48,7 @@ async def handle_at_all(bot: Bot, event: Event):
         except Exception as e:
             lines.append(f"❌ Markdown 路径失败：{e}")
         lines.append(
-            "人工确认口径：群成员应看到官方 @全体成员 标签（<qqbot-at-everyone /> 渲染）；"
+            "人工确认方法：群成员应看到官方 @全体成员 标签（<qqbot-at-everyone /> 渲染）；"
             "若消息出现 [CQ:at,qq=all] 字面量则解析失败。"
         )
         lines.append(
@@ -65,5 +65,5 @@ async def handle_at_all(bot: Bot, event: Event):
             lines.append("✅ 私聊路径：回执成功")
         except Exception as e:
             lines.append(f"❌ 私聊路径失败：{e}")
-        lines.append("人工确认口径：私聊消息不应出现 @全体（C2C 剥离不产出，官方仅群聊场景有效）。")
+        lines.append("人工确认方法：私聊消息不应出现 @全体（C2C 剥离不产出，官方仅群聊场景有效）。")
     await at_all_test.finish("\n".join(lines))
