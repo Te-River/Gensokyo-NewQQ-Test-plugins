@@ -199,7 +199,7 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
 # （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
 # 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
 # 一眼就能确认 bot 实际加载的是哪一份文件。
-PLUGIN_REVISION = "2026-12-26c"
+PLUGIN_REVISION = "2026-12-26d"
 _PLUGIN_FILE = Path(__file__).resolve()
 try:
     PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
@@ -1106,7 +1106,7 @@ async def test_new_cq_codes(bot, event):
 async def test_new_events(bot, event):
     """官方 2026-12 新增入站事件 (4项) — 插件侧只能观测、不能主动触发：
     均需群设置变更/平台推送，不硬造触发路径，一律 ⏭️（按环境受限处理）；
-    观测方式 = Gensokyo 日志「[观测]」行。后三项需 enabled_handlers 手动开启。"""
+    观测方式 = Gensokyo 日志「[观测]」行。后三项需 text_intent 手动开启。"""
 
     result.add("新增事件", "GROUP_BOT_RECV_SCOPE_CHANGE", "⏭️ 跳过",
                "入站事件：群「接收消息范围」设置变更（all/only_mention/mention_and_context，"
@@ -1115,7 +1115,7 @@ async def test_new_events(bot, event):
                "观测 = Gensokyo 日志 [观测] 行；真实投递与双推观测待联调确认")
     result.add("新增事件", "GROUP_BOT_PROACTIVE_MSG_CHANGE", "⏭️ 跳过",
                "入站事件：机器人主动推送开关变更（allow_proactive_msg/previous）触发；"
-               "需 enabled_handlers 手动开启；观测 = Gensokyo 日志")
+               "需 text_intent 手动开启；观测 = Gensokyo 日志")
     result.add("新增事件", "GROUP_MEMBER_ROLE_CHANGE", "⏭️ 跳过",
                "入站事件：群内成员角色变更（member_openid 非 bot_openid；"
                "member_role=member/admin/owner；含 admin_permissions[]）触发；"

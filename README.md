@@ -44,8 +44,8 @@ Gensokyo-NewQQ的CQ码与API测试插件（基于Nonebot2）
 - 触发后，启动消息与报告头都会打印（sha1 是**文件**指纹，payload_sha1 是**载荷形态**指纹）：
 
   ```
-  载荷: 2026-12-26c sha1=<10位> <插件文件的绝对路径>
-  载荷指纹: rev=2026-12-26c file_sha1=<10位> payload_sha1=<10位>
+  载荷: 2026-12-26d sha1=<10位> <插件文件的绝对路径>
+  载荷指纹: rev=2026-12-26d file_sha1=<10位> payload_sha1=<10位>
   ```
 
 - 与仓库核对（任一不符 = 旧载荷或加载了别的副本）：
@@ -104,10 +104,10 @@ emoji 被**逐字符替换成 `?`**（中文完好），而且**没有 ⚠️ �
 ```
 --- 🔎 编码 / 载荷自检 ---
 文件: C:\path\plugins\CQ-all_test\__init__.py
-编码: utf-8（无 BOM） | 严格 UTF-8 解码: 通过 | 换行: CRLF | 大小: 58633 B
+编码: utf-8（无 BOM） | 严格 UTF-8 解码: 通过 | 换行: CRLF | 大小: 58623 B
 Python: 3.12.10 | 默认编码: utf-8 | stdio: utf-8
 emoji 探针: ✅ ⏭️ ❌ ⚠️ → 完整 ✔（源码 全中 / 内存 4/4）
-载荷指纹: rev=2026-12-26c file_sha1=9821c4d90e payload_sha1=9e60fcc184
+载荷指纹: rev=2026-12-26d file_sha1=4e98b0e15f payload_sha1=9e60fcc184
 stream 载荷: [CQ:stream,type:start,qq:<虚拟号>]（冒号语法，start 必须带 qq；旧形态 type=…,data=… 两侧都不认）
 同目录扫描: 48 个 .py，非 UTF-8 / 带 BOM: 0
 结论: ✅ 部署副本正常（编码与载荷指纹都与本仓最新文件一致）
