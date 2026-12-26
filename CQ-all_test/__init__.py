@@ -5,14 +5,18 @@ Gensokyo-NewQQ CQ 码自动化测试插件
 权限: 仅超级用户 (SUPERUSERS)
 场景: 群聊 + 私聊 均可触发（无需 @）
 
-测试覆盖 (共32项):
+测试覆盖 (共42项):
   - 安全 (8项): [CQ:active] 私聊/频道, keyMap 完整性, reply 去重, 控制型 key 跳过等
   - 需谨慎 (4项): video/music 段模式, markdown 私聊, avatar 段模式, 频道私信媒体
   - 群聊扩展 (6项): 卡片/输入状态/流式消息/文件/@段/图文混合
   - 高风险 (2项): 频道扩展 CQ 码, 论坛媒体
-  - 新增API (5项): PR #70 只读 API（成员/黑名单/菜单/面板，未内邀报错属预期）
-  - 新增CQ码 (4项): md-only markdown 段回归, group_info 展开, set_group 防误触
+  - 新增API (9项): PR #70 只读 API（成员/黑名单/菜单/面板，未内邀报错属预期）
+    + Phase 2: get_group_announces、suggest_prompt 合法/违规、撤回幂等
+  - 新增CQ码 (6项): md-only markdown 段回归, group_info 展开, set_group 防误触
+    + Phase 2: [CQ:at,qq=all] @全体、单聊卡片 msg_type=8
+  - 新增事件 (4项): 官方 2026-12 四个入站事件，只能观测不能主动触发（⏭️ 口径）
   - 破坏性操作 (3项): 不自动执行，附手动验证指引
+  注: Phase 2 各项面向主仓 PR #77（未合并）行为，旧构建下相关项 ❌/⚠️ 属预期。
 
 使用方法:
   将本文件放入 nonebot2 插件的加载目录，在 .env 中配置 SUPERUSERS 后
@@ -49,7 +53,7 @@ from pydantic import BaseModel, Field
 __plugin_meta__ = PluginMetadata(
     name="Gensokyo CQ 码自动测试",
     description="自动测试 Gensokyo-NewQQ 的所有 CQ 码处理路径，涵盖安全/需谨慎/高风险三类修复",
-    usage="发送「自动测试」触发（仅超级用户，群聊/私聊均可）",
+    usage="发送「alltest」或「完全测试」触发（仅超级用户，群聊/私聊均可）",
     type="application",
     config=None,
 )
@@ -195,7 +199,7 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
 # （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
 # 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
 # 一眼就能确认 bot 实际加载的是哪一份文件。
-PLUGIN_REVISION = "2026-11-27a"
+PLUGIN_REVISION = "2026-12-26b"
 _PLUGIN_FILE = Path(__file__).resolve()
 try:
     PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
@@ -893,13 +897,42 @@ async def test_high_risk_fixes(bot, event):
 
 
 async def test_new_apis(bot, event):
-    """测试 PR #70 新增只读 API (5项) — 全部只读，不修改任何状态"""
+    """测试新增/Phase 2 API (9项) — 只读为主；撤回幂等仅撤回本 Bot 本轮发出的测试消息"""
 
     # 测试目标群（触发群优先，私聊触发时回退配置的群号）
     gid = str(getattr(event, "group_id", "") or "")
     if not gid:
         gid = str(plugin_config.gensokyo_test_group_id or "")
     uid = str(plugin_config.gensokyo_test_user_id or getattr(event, "user_id", ""))
+
+    # suggest_prompt 合法路径（C2C 扩展参数，官方 2026-12-18；不依赖群上下文，
+    #    群聊/私聊触发均可）。wire 名 suggest_prompt（单数）；违规校验见下一项。
+    try:
+        r = await bot.call_api("send_private_msg", user_id=uid,
+                               message="suggest_prompt 自动建议测试",
+                               suggest_prompt=["第一条建议", "第二条建议", "第三条建议"])
+        result.add("新增API", "send_private_msg suggest_prompt（合法 3 条）", "✅ 通过",
+                   f"回执成功: {str(r)[:60]} | 人工确认口径：客户端应收到 suggest 建议；"
+                   f"流式终片 InputState=20 携带形态待联调抓包确认（回执不反映是否真实下发）")
+    except Exception as e:
+        result.add("新增API", "send_private_msg suggest_prompt（合法 3 条）", f"❌ 失败: {e}")
+
+    # suggest_prompt 违规拒绝（>3 条 → 1400，仓库预校验、不触碰上游、不投递）
+    #    旧构建（PR #77 未合并）不校验该参数：未拒绝属预期，明细已标注。
+    try:
+        await bot.call_api("send_private_msg", user_id=uid,
+                           message="suggest_prompt 超限测试",
+                           suggest_prompt=["一", "二", "三", "四"])
+        result.add("新增API", "suggest_prompt 违规拒绝（>3 条→1400）",
+                   "❌ 失败: 超限未被拒绝（回执成功）",
+                   "应回 1400 且不投递；需 Phase 2 构建（主仓 PR #77 未合并），旧构建忽略该参数属预期")
+    except Exception as e:
+        if "1400" in str(e):
+            result.add("新增API", "suggest_prompt 违规拒绝（>3 条→1400）", "✅ 通过",
+                       f"按契约拒绝（未触碰上游）: {str(e)[:60]}")
+        else:
+            result.add("新增API", "suggest_prompt 违规拒绝（>3 条→1400）", f"❌ 失败: {e}",
+                       "应为 1400 参数校验失败")
 
     # 私聊触发且未配置群号：群级 API 全部跳过，不发起任何 call_api
     if not gid:
@@ -909,6 +942,8 @@ async def test_new_apis(bot, event):
         result.add("新增API", "get_group_member_blacklist", "⏭️ 跳过", skip_detail)
         result.add("新增API", "get_custom_menu", "⏭️ 跳过", skip_detail)
         result.add("新增API", "get_panel_list", "⏭️ 跳过", skip_detail)
+        result.add("新增API", "get_group_announces", "⏭️ 跳过", skip_detail)
+        result.add("新增API", "撤回幂等（40064009/40064010→retcode 0）", "⏭️ 跳过", skip_detail)
         return
 
     # 1. 获取群成员列表
@@ -963,9 +998,55 @@ async def test_new_apis(bot, event):
         result.add("新增API", "get_panel_list", f"❌ 失败: {e}", "未内邀属预期",
                    env_hint="上游 11253：应用无该接口访问权限（bot 未内邀）")
 
+    # 6. get_group_announces（Phase 2，只读；11253 = 仅白名单机器人，❌ 归 ⚠️）
+    try:
+        r = await bot.call_api("get_group_announces", group_id=gid, limit=10)
+        data = r if isinstance(r, dict) else {}
+        announces = data.get("announces") or []
+        next_cursor = data.get("next_cursor") or ""
+        result.add("新增API", "get_group_announces", "✅ 通过",
+                   f"公告数: {len(announces)} | next_cursor: "
+                   f"{'空（无更多）' if not next_cursor else next_cursor[:12] + '…'}"
+                   f" | {str(r)[:60]} | 官方结构与 cursor 格式待联调确认")
+    except Exception as e:
+        result.add("新增API", "get_group_announces", f"❌ 失败: {e}", "未内邀/非白名单属预期",
+                   env_hint="上游 11253：应用无该接口访问权限（仅白名单机器人）；或旧构建无此 action（PR #77 未合并）")
+
+    # 7. 撤回幂等（官方 2026-12）：40064009（被他人撤回）/ 40064010（被本 Bot 撤回）
+    #    → 幂等成功 retcode 0（原失败回执）。只撤回本用例刚发的测试消息（Bot 自身），
+    #    无副作用；旧构建第二次撤回回失败回执 = 回归信号（需 Phase 2 构建）。
+    idem_name = "撤回幂等（40064009/40064010→retcode 0）"
+    mid = ""
+    try:
+        r = await bot.call_api("send_group_msg", group_id=gid,
+                               message="撤回幂等测试消息（将被自动撤回）")
+        if isinstance(r, dict):
+            # 兼容完整信封与 data 段两口径（主仓回执信封 message_id 嵌在 data 内）；
+            # 实际口径待活体探针确认
+            mid = str(r.get("message_id") or (r.get("data") or {}).get("message_id") or "")
+        else:
+            m = re.search(r"""['"]message_id['"]\s*:\s*['"]?(\d+)""", str(r))
+            mid = m.group(1) if m else ""
+    except Exception as e:
+        result.add("新增API", idem_name, f"❌ 失败: {e}", "前置发送失败，无法验证幂等")
+    if mid:
+        try:
+            await bot.call_api("delete_group_msg", group_id=gid, message_id=mid)
+        except Exception as e:
+            result.add("新增API", idem_name, f"❌ 失败: {e}",
+                       "第一次撤回应成功（新发消息；若 40064004 超时限属消息过期）")
+        else:
+            try:
+                await bot.call_api("delete_group_msg", group_id=gid, message_id=mid)
+                result.add("新增API", idem_name, "✅ 通过",
+                           f"对同一消息（msg_id={mid}）第二次撤回仍获成功回执 —— 40064010 幂等语义生效")
+            except Exception as e:
+                result.add("新增API", idem_name, f"❌ 失败: {e}",
+                           "第二次撤回应回幂等成功 retcode 0；旧构建（PR #77 未合并）回失败回执属预期")
+
 
 async def test_new_cq_codes(bot, event):
-    """测试 PR #70 新增 CQ 码能力 (4项) — 全部无破坏性"""
+    """测试新增 CQ 码能力 (6项) — @全体会真实提醒全员（QQ 侧每群每天 1 次），其余无破坏性"""
 
     # 1. 嵌套 markdown 段（md-only 段数组，md gate 修复回归测试）
     md_content = "### 一键测试 md-only 段\n> 若看到此消息则 md gate 修复生效"
@@ -991,6 +1072,58 @@ async def test_new_cq_codes(bot, event):
         "[CQ:set_group,action=blacklist_add]", "4")
     result.add("新增CQ码", "[CQ:set_group,action=blacklist_add] 无参防误触", r,
                "仅验证解析路径，不真拉黑；参数缺失时无副作用")
+
+    # 5. [CQ:at,qq=all] @全体（官方 2026-12-11 新增）：群聊渲染 <qqbot-at-everyone />
+    #    （CQ 文本 + Markdown 全路径）；C2C 剥离不产出。QQ 侧约束（发送者需群管理员、
+    #    每群每天 1 次）仓库不校验，真实渲染与限额待联调确认；本用例会消耗当日配额。
+    # forbid 防假绿（仿流式用例先例）：旧构建不产出 <qqbot-at-everyone /> 时，
+    # 回执若带出 [CQ:at,qq=all] 字面量即判 ❌，不被「回执成功」掩盖
+    r = await send_test(bot, event, "group",
+        "[CQ:at,qq=all] @全体渲染测试", "5",
+        forbid=("[CQ:at,qq=all]",))
+    result.add("新增CQ码", "[CQ:at,qq=all] @全体渲染", r,
+               "回执成功不证明渲染生效：人工确认口径——群成员应看到官方 @全体成员 标签"
+               "（<qqbot-at-everyone /> 渲染）；消息中出现 [CQ:at,qq=all] 字面量则解析失败"
+               "（本用例已内置该字面量 forbid 检查）；需 Phase 2 构建（主仓 PR #77 未合并）",
+               env_hint="QQ 平台约束：@全体需发送者群管理员且每群每天 1 次（拒绝码待联调）；或私聊触发未配 gensokyo_test_group_id")
+
+    # 6. 单聊卡片 msg_type=8（官方 2026-10-28 起 C2C 支持，tuwen 字段与群聊逐字段一致）
+    #    纯卡片独立成条；内联转换 / wakeup 卡 / markdown+卡片补发见 CQ-card 插件私聊分支。
+    card_json_c2c = json.dumps({
+        "title": "单聊卡片测试",
+        "desc": "这是一条来自 C2C 自动测试的图文卡片消息（msg_type=8，官方 2026-10-28 起支持单聊）",
+        "pic": "https://picsum.photos/200",
+        "url": "https://github.com/Te-River/Gensokyo-NewQQ",
+    }, ensure_ascii=False)
+    r = await send_test(bot, event, "private",
+        _cq("card", data=card_json_c2c), "6")
+    result.add("新增CQ码", "单聊卡片消息 msg_type=8（纯卡）", r,
+               "回执成功不证明卡片已按 msg_type=8 下发：人工确认口径——私聊应收到独立卡片消息；"
+               "字段长度约束（title 1~50 / desc 1~200 / pic_url、url https≤1024）为平台校验"
+               "（超长回 1400、Go 侧不预校验，区别于仓库预校验）；需 Phase 2 构建")
+
+
+async def test_new_events(bot, event):
+    """官方 2026-12 新增入站事件 (4项) — 插件侧只能观测、不能主动触发：
+    均需群设置变更/平台推送，不硬造触发路径，一律 ⏭️（环境受限口径）；
+    观测口径 = Gensokyo 日志「[观测]」行。后三项需 enabled_handlers 手动开启。"""
+
+    result.add("新增事件", "GROUP_BOT_RECV_SCOPE_CHANGE", "⏭️ 跳过",
+               "入站事件：群「接收消息范围」设置变更（all/only_mention/mention_and_context，"
+               "方向由 previous_recv_msg_setting 表达）触发；官方 2026-12-18 合并 "
+               "GROUP_MSG_RECEIVE/GROUP_MSG_REJECT（旧两事件保留为兼容回退）；"
+               "观测 = Gensokyo 日志 [观测] 行；真实投递与双推观测待联调确认")
+    result.add("新增事件", "GROUP_BOT_PROACTIVE_MSG_CHANGE", "⏭️ 跳过",
+               "入站事件：机器人主动推送开关变更（allow_proactive_msg/previous）触发；"
+               "需 enabled_handlers 手动开启；观测 = Gensokyo 日志")
+    result.add("新增事件", "GROUP_MEMBER_ROLE_CHANGE", "⏭️ 跳过",
+               "入站事件：群内成员角色变更（member_openid 非 bot_openid；"
+               "member_role=member/admin/owner；含 admin_permissions[]）触发；"
+               "需群设置实际调整角色；观测 = Gensokyo 日志")
+    result.add("新增事件", "GROUP_BOT_PERMISSION_CHANGE", "⏭️ 跳过",
+               "入站事件：机器人管理员权限变更（changes[]：permission="
+               "remove_member/recall_others_message/at_all_members + enabled）触发；"
+               "需群主在群设置调整 bot 权限；观测 = Gensokyo 日志")
 
 
 async def test_destructive_skipped(bot, event):
@@ -1025,14 +1158,17 @@ async def handle_auto_test(bot, event: Event, matcher: Matcher):
         f"触发者: {sender_id}\n"
         f"场景: {msg_type}\n"
         f"群号: {group_id}\n"
-        f"共 32 项测试（安全8 + 需谨慎4 + 群聊扩展6 + 高风险2"
-        f" + 新增API5 + 新增CQ4 + 破坏性跳过3）\n"
+        f"共 42 项测试（安全8 + 需谨慎4 + 群聊扩展6 + 高风险2"
+        f" + 新增API9 + 新增CQ6 + 新增事件4 + 破坏性跳过3）\n"
+        f"Phase 2 新增项（群公告/suggest_prompt/@全体/单聊卡片/撤回幂等/新事件观测）"
+        f"面向主仓 PR #77（未合并）行为，旧构建下相关项 ❌/⚠️ 属预期；"
+        f"部分新增项在旧构建下可能显示 ✅（回执不反映渲染/下发），以人工与联调确认为准。\n"
         f"若「载荷」里的 sha1/路径与仓库最新文件不一致，说明 bot 仍是旧载荷，"
         f"请重载/重启 nonebot 后重跑。\n"
         f"请稍候，消息将陆续发送..."
     )
 
-    # 依次执行七组测试，每组间等待 2 秒
+    # 依次执行八组测试，每组间等待 2 秒
     await test_safe_fixes(bot, event)
     await asyncio.sleep(2)
 
@@ -1049,6 +1185,9 @@ async def handle_auto_test(bot, event: Event, matcher: Matcher):
     await asyncio.sleep(2)
 
     await test_new_cq_codes(bot, event)
+    await asyncio.sleep(2)
+
+    await test_new_events(bot, event)
     await asyncio.sleep(2)
 
     await test_destructive_skipped(bot, event)

@@ -76,9 +76,14 @@ async def handle_group_info(bot: Bot, event: Event):
         await group_info_cmd.finish("❌ 仅支持群聊触发")
     try:
         result = await bot.call_api("get_group_info", group_id=str(event.group_id))
-        await group_info_cmd.finish(f"群信息：{mask_result(result)}")
     except Exception as e:
         await group_info_cmd.finish(f"❌ 获取失败：{e}")
+    # Phase 2（2026-12）：响应新增官方字段 owner_openid / owner_union_openid（群主 OpenID / union OpenID）
+    if isinstance(result, dict) and "owner_openid" in result:
+        owner_note = "· owner_openid/owner_union_openid：已返回（Phase 2 新增字段，脱敏展示）"
+    else:
+        owner_note = "· owner_openid/owner_union_openid：缺失（需 Gensokyo Phase 2 构建）"
+    await group_info_cmd.finish(f"群信息：{mask_result(result)}\n{owner_note}")
 
 
 # ── get_group_list ───────────────────────────

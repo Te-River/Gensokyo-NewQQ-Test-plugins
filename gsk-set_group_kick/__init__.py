@@ -2,17 +2,20 @@
 set_group_kick 测试插件
 
 触发指令：踢人API测试
-功能：调用 Gensokyo 扩展 API set_group_kick 批量踢出群成员（可选拉黑）。
+功能：调用 Gensokyo 扩展 API set_group_kick 批量移出群成员
+（官方 batch_remove_members，单批 ≤20，请求体仅 member_openids）。
 
 参数：
 - group_id 必填（当前群，自动获取）
-- user_ids 必填（一个或多个成员，空格分隔）
-- 结尾出现"拉黑"则 add_blacklist=true（缺省 false）
+- user_ids 必填（一个或多个成员，空格分隔；超 20 服务端截断并警告）
 
 用法（群聊触发）：
   踢人API测试 123456            → 踢出单个成员
   踢人API测试 111 222           → 批量踢出
-  踢人API测试 111 222 拉黑      → 批量踢出并加入黑名单
+
+2026-12 变更：add_blacklist 参数已随官方接口移除——传入时服务端 warn 忽略，
+响应不再含 add_to_member_blacklist_fail_openids。「移出并拉黑」请先踢人，
+再走「黑名单操作API测试」（set_group_member_blacklist）。
 """
 
 from nonebot import on_command
@@ -36,8 +39,8 @@ async def handle_kick_api_test(
 ) -> None:
     parts = [p for p in args.extract_plain_text().strip().split() if p]
     if not parts:
-        await kick_api_test.finish("用法：踢人API测试 <user_id> [user_id2 ...] [拉黑]")
-    add_blacklist = "拉黑" in parts
+        await kick_api_test.finish("用法：踢人API测试 <user_id> [user_id2 ...]")
+    blacklist_word = "拉黑" in parts
     user_ids = [p for p in parts if p != "拉黑"]
 
     try:
@@ -45,18 +48,16 @@ async def handle_kick_api_test(
             "set_group_kick",
             group_id=str(event.group_id),
             user_ids=user_ids,
-            add_blacklist=add_blacklist,
         )
     except Exception as e:
         await kick_api_test.finish(f"❌ 踢人失败：{e}")
 
-    suffix = "(+拉黑)" if add_blacklist else ""
-    lines = [f"✅ 已提交踢人{suffix}"]
+    lines = ["✅ 已提交踢人"]
     lines.append(f"· remove_members_result：{result.get('remove_members_result')}")
     kicked = result.get("kicked") or []
     if kicked:
         lines.append(f"· 已踢出：{'、'.join(mask_id(u) for u in kicked)}")
-    fail_openids = result.get("add_to_member_blacklist_fail_openids") or []
-    if fail_openids:
-        lines.append(f"· 拉黑失败：{'、'.join(mask_id(u) for u in fail_openids)}")
+    if blacklist_word:
+        lines.append("· 提示：「拉黑」已忽略——add_blacklist 已随官方接口移除（2026-12），"
+                     "响应不再含 add_to_member_blacklist_fail_openids；拉黑请用「黑名单操作API测试」")
     await kick_api_test.finish("\n".join(lines))

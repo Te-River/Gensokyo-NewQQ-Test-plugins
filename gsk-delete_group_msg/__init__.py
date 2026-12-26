@@ -16,6 +16,11 @@ Bot 自身的消息（与 [CQ:remove] CQ 码路径不同，本插件走独立 AP
   撤回API测试              → 撤回 Bot 在本群的最后一条消息
   撤回API测试 <虚拟用户ID>  → 撤回指定用户的最后一条消息
   撤回API测试 <虚拟用户ID> <msg_id> → 撤回指定用户的指定消息
+
+撤回幂等（官方 2026-12 语义，主仓 isRetractIdempotentSuccess）：
+- 40064009（消息已被其他成员撤回）/ 40064010（已被本机器人撤回）→ 幂等成功，
+  回 retcode 0（原回失败回执）；对同一条消息重复撤回不再报错。
+- 仍失败：40064004（超时限，2 分钟）/ 40062003（无权限）/ 50065001（系统失败）。
 """
 
 from nonebot import on_command
@@ -58,4 +63,8 @@ async def handle_delete_group_msg_test(
         else:
             await delete_group_msg_test.finish(f"✅ 已撤回{desc}\n返回：{result}")
     except Exception as e:
-        await delete_group_msg_test.finish(f"❌ 撤回{desc}失败：{e}")
+        await delete_group_msg_test.finish(
+            f"❌ 撤回{desc}失败：{e}\n"
+            "（40064009/40064010 现按幂等成功回 retcode 0、不进本分支；"
+            "本分支为 40064004 超时限 / 40062003 无权限 / 50065001 系统失败等真失败）"
+        )

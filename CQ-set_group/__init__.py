@@ -8,8 +8,9 @@
 - 策略执行测试 <strategy_id>  → action=strategy_execute
 - 策略删除测试 <strategy_id>  → action=strategy_delete
 - 踢人测试 <user_id> [user_id2 ...] [拉黑] → action=kick
-  （user_ids 逗号分隔批量；结尾出现"拉黑"则 add_blacklist=true；
-    user_id 与 user_ids 可同时存在会合并；group_id 省略回退当前群）
+  （user_ids 逗号分隔批量；user_id 与 user_ids 可同时存在会合并；group_id 省略回退当前群。
+    注：add_blacklist 已随官方接口移除（2026-12），「拉黑」仅作提示、服务端 warn 忽略；
+    「移出并拉黑」请先踢人再走「黑名单加入测试」（blacklist_add））
 - 黑名单加入测试 <user_id...> → action=blacklist_add（群内成员会被官方拒绝，属预期）
 - 黑名单移出测试 <user_id...> → action=blacklist_del
 """
@@ -117,16 +118,17 @@ async def handle_kick_test(
     parts = [p for p in args.extract_plain_text().strip().split() if p]
     if not parts:
         await kick_test.finish("用法：踢人测试 <user_id> [user_id2 ...] [拉黑]")
-    add_blacklist = "拉黑" in parts
+    blacklist_word = "拉黑" in parts
     user_ids = [p for p in parts if p != "拉黑"]
+    # add_blacklist 已随官方接口移除（2026-12）：载荷不再携带；「拉黑」仅作提示
     cq = (
         f"[CQ:set_group,action=kick,user_ids={','.join(user_ids)},"
-        f"add_blacklist={'true' if add_blacklist else 'false'},"
         f"group_id={event.group_id}]"
     )
-    suffix = "(+拉黑)" if add_blacklist else ""
+    suffix = ("；「拉黑」已忽略（参数随官方接口移除），拉黑请先踢人再走「黑名单加入测试」"
+              if blacklist_word else "")
     await kick_test.finish(
-        Message(cq) + f" 已提交踢人{suffix}，目标：{'、'.join(user_ids)}"
+        Message(cq) + f" 已提交踢人，目标：{'、'.join(user_ids)}{suffix}"
     )
 
 
