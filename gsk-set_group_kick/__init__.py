@@ -7,11 +7,12 @@ set_group_kick 测试插件
 
 参数：
 - group_id 必填（当前群，自动获取）
-- user_ids 必填（一个或多个成员，空格分隔；超 20 服务端截断并警告）
+- user_ids 必填（@某人 或直接 user_id，一个或多个成员，可混用；超 20 服务端截断并警告）
 
 用法（群聊触发）：
-  踢人API测试 123456            → 踢出单个成员
-  踢人API测试 111 222           → 批量踢出
+  踢人API测试 @某人             → 踢出单个成员（可多个 @）
+  踢人API测试 @某人 @某人2      → 批量踢出
+  踢人API测试 111 222           → 批量踢出（直接 user_id，也可与 @ 混用）
 
 2026-12 变更：add_blacklist 参数已随官方接口移除——传入时服务端 warn 忽略，
 响应不再含 add_to_member_blacklist_fail_openids。「移出并拉黑」请先踢人，
@@ -38,10 +39,12 @@ async def handle_kick_api_test(
     bot: Bot, event: GroupMessageEvent, args: Message = CommandArg()
 ) -> None:
     parts = [p for p in args.extract_plain_text().strip().split() if p]
-    if not parts:
-        await kick_api_test.finish("用法：踢人API测试 <user_id> [user_id2 ...]")
+    # at 段 qq=虚拟 ID（Gensokyo 入站映射），与直输 user_id 同一 ID 空间
+    at_ids = [str(seg.data.get("qq", "")) for seg in args if seg.type == "at"]
+    if not parts and not at_ids:
+        await kick_api_test.finish("用法：踢人API测试 @某人 [@某人2 …]（也支持直接 user_id）")
     blacklist_word = "拉黑" in parts
-    user_ids = [p for p in parts if p != "拉黑"]
+    user_ids = [p for p in parts if p != "拉黑"] + at_ids
 
     try:
         result = await bot.call_api(
