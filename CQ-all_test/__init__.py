@@ -508,14 +508,17 @@ def _detect_env_reason(*texts: str) -> str:
 
 
 def _escape_report_cq(text: str) -> str:
-    """把报告文本里的 [CQ: 字面量转义成全角 ［CQ:（仅展示层，不影响载荷）。
+    """把报告文本里的 [CQ: 字面量与官方渲染标签转义成不触发的展示形态（仅展示层，不影响载荷）。
 
     报告原样发群：文本内嵌活 [CQ:at,qq=all]（用例名/明细/回执原文都可能带出）
     会被 Gensokyo 渲染成真 @全体，吃掉每群每日 1 次配额 → 报告发送本身回
-    40034142。选全角括号而非零宽空格：可见、不可被客户端剥离还原。
+    40034142。官方渲染标签 <qqbot-at-everyone />、<qqbot-at-user ...>、<@...>
+    同样是活的 @全体/@用户 标记（2026-12-27 真机实证：@全体用例明细带
+    「（<qqbot-at-everyone /> 渲染）」，报告仍回 40034142）。故尖括号一律转
+    全角 ＜/＞：可见、不可被客户端剥离还原，且任何官方标签形态都漏不过去。
     各单项测试载荷走 send_test 单独发送，不经过这里。
     """
-    return text.replace("[CQ:", "［CQ:")
+    return text.replace("[CQ:", "［CQ:").replace("<", "＜").replace(">", "＞")
 
 
 class TestResult:
@@ -641,7 +644,7 @@ class TestResult:
                 + " ".join(f"\\u{ord(code):04x}" for code in lost) + "）：这份报告的统计行"
                 "已经退化成 ? 形态，不能当回归结论。先看下面「编码 / 载荷自检」块，"
                 "大概率跑的是旧/被转码副本。\n" + text)
-        # 发送前统一转义：报告可能内嵌活 [CQ: 字面量（见 _escape_report_cq）
+        # 发送前统一转义：报告可能内嵌活 [CQ: 字面量 / 官方渲染标签（见 _escape_report_cq）
         return _escape_report_cq(text)
 
 
