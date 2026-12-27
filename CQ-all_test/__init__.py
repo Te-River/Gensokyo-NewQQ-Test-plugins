@@ -199,7 +199,7 @@ def _member(type_: str, group_id: str, user_id: str) -> dict:
 # （card 带 " thumbnail"、input_notify 带正文尾巴、文件用 example.com）。
 # 这里把「版本号 + 本文件 sha1 前 10 位 + 绝对路径」打进启动消息与报告头，
 # 一眼就能确认 bot 实际加载的是哪一份文件。
-PLUGIN_REVISION = "2026-12-26d"
+PLUGIN_REVISION = "2026-12-27a"
 _PLUGIN_FILE = Path(__file__).resolve()
 try:
     PLUGIN_SHA1 = hashlib.sha1(_PLUGIN_FILE.read_bytes()).hexdigest()[:10]
@@ -229,6 +229,13 @@ TEST_FILE_URL_FALLBACKS = (
     "https://www.bing.com/robots.txt",
     "https://www.qq.com/robots.txt",
 )
+
+
+# ---------- 卡片类用例的 pic 直链资源 ----------
+# QQ 对卡片 pic_url 自行转存：外部图（如 picsum.photos）转存失败回
+# 50035007「图片转存失败」（真机 echo14/38 实证）；q.qlogo.cn 是 QQ 自家
+# CDN，转存成功（file_type=1 200）。与头像用例同源：appid + 触发者 openid。
+CARD_TEST_PIC_URL = "https://q.qlogo.cn/qqapp/102848039/D8FB64288B16F160289247BA495B7233/640"
 
 
 def _test_file_url() -> str:
@@ -823,7 +830,7 @@ async def test_group_features(bot, event):
     card_json = json.dumps({
         "title": "卡片测试",
         "desc": "这是一条来自自动测试的图文卡片消息（title/desc/pic/url 官方四字段）",
-        "pic": "https://picsum.photos/200",
+        "pic": CARD_TEST_PIC_URL,
         "url": "https://github.com/Te-River/Gensokyo-NewQQ",
     }, ensure_ascii=False)
     r = await send_test(bot, event, "card",
@@ -1107,7 +1114,7 @@ async def test_new_cq_codes(bot, event):
     card_json_c2c = json.dumps({
         "title": "单聊卡片测试",
         "desc": "这是一条来自 C2C 自动测试的图文卡片消息（msg_type=8，官方 2026-10-28 起支持单聊）",
-        "pic": "https://picsum.photos/200",
+        "pic": CARD_TEST_PIC_URL,
         "url": "https://github.com/Te-River/Gensokyo-NewQQ",
     }, ensure_ascii=False)
     r = await send_test(bot, event, "private",
